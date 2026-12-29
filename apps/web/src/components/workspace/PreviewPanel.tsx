@@ -21,11 +21,12 @@ import { cn } from "@/lib/utils";
 interface PreviewPanelProps {
   preview: PreviewStatus;
   busy: boolean;
+  refreshToken?: number;
   onStart: () => void;
   onStop: () => void;
 }
 
-export function PreviewPanel({ preview, busy, onStart, onStop }: PreviewPanelProps) {
+export function PreviewPanel({ preview, busy, refreshToken = 0, onStart, onStop }: PreviewPanelProps) {
   const [viewport, setViewport] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [reloadKey, setReloadKey] = useState(0);
   const [showConsole, setShowConsole] = useState(false);
@@ -118,7 +119,7 @@ export function PreviewPanel({ preview, busy, onStart, onStop }: PreviewPanelPro
         <div className="flex-1 min-h-0 flex items-center justify-center bg-zinc-950/80 overflow-auto p-2">
           {preview.running && iframeSrc ? (
             <iframe
-              key={reloadKey}
+              key={`${reloadKey}-${refreshToken}`}
               src={iframeSrc}
               title="Live Application Preview"
               className={cn("h-full bg-white rounded-md border border-zinc-800 shadow-xl transition-all", widthClass)}

@@ -86,18 +86,39 @@ async def run_automated_checks(
         if not pw_res["passed"]:
             errors.append(f"Playwright deep check failed:\n{pw_res['output']}")
 
-    # 4. Static HTML check fallback
-    if not checks and (workspace / "index.html").exists():
+    # 4. Always validate static HTML completeness, stubs, styling, and local asset references
+    if not pkg_json.exists() and (workspace / "index.html").exists():
+        import re
         html = (workspace / "index.html").read_text(encoding="utf-8", errors="replace")
-        has_root = "<html" in html.lower() or "<!doctype" in html.lower()
+        html_lower = html.lower()
+        issues: list[str] = []
+        if "<html" not in html_lower and "<!doctype" not in html_lower:
+            issues.append("index.html is missing <!DOCTYPE html> or <html> tag.")
+        stub_patterns = [
+            (r"<!--[^>]*will be here[^>]*-->", "Placeholder comment found (e.g. '<!-- ... will be here -->'). Write the complete HTML markup."),
+            (r"\[your name\]", "Placeholder '[Your Name]' found. Replace with realistic content."),
+            (r"<!--[^>]*todo[^>]*-->", "TODO stub comment found in index.html. Replace with complete working HTML."),
+        ]
+        for pat, msg in stub_patterns:
+            if re.search(pat, html, flags=re.IGNORECASE):
+                issues.append(msg)
+        if len(html.strip()) < 900:
+            issues.append(f"index.html is too minimal ({len(html.strip())} chars). Build complete, responsive, richly styled sections.")
+        if "cdn.tailwindcss.com" in html_lower and not re.search(r"<body[^>]+class\s*=", html, flags=re.IGNORECASE):
+            issues.append("<body> has no Tailwind classes. Style the body background, font, and text color completely.")
+        for asset in re.findall(r'(?:src|href)=["\'](?!https?://|//|#|data:|mailto:)([^"\'?#]+)["\']', html, flags=re.IGNORECASE):
+            clean = asset.lstrip("/")
+            if clean and not (workspace / clean).exists():
+                issues.append(f"Referenced local file '{clean}' is missing from workspace.")
+        ok = len(issues) == 0
         checks.append({
-            "name": "static index.html check",
-            "passed": has_root,
-            "exit_code": 0 if has_root else 1,
-            "output": "Valid HTML structure detected." if has_root else "Missing <!DOCTYPE html> or <html> tag.",
+            "name": "static html completeness check",
+            "passed": ok,
+            "exit_code": 0 if ok else 1,
+            "output": "Complete HTML structure, styling, and local assets verified." if ok else "\n".join(issues),
         })
-        if not has_root:
-            errors.append("index.html is missing <!DOCTYPE html> or <html> tag.")
+        if not ok:
+            errors.extend(issues)
 
     return {
         "passed": len(errors) == 0,

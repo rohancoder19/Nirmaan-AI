@@ -71,6 +71,9 @@ async def _fs_write(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     path = str(args.get("path", ""))
     content = str(args.get("content", ""))
     info = file_service.write_workspace_file(ctx.workspace, path, content)
+    if ctx.sandbox_provider == "e2b":
+        from app.sandbox.e2b_provider import e2b_sandbox
+        await e2b_sandbox.sync_single_file(ctx.project_id, ctx.workspace, info["path"])
     await emit_project_event(
         ctx.project_id,
         "file_changed",

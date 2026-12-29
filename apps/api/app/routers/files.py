@@ -10,6 +10,7 @@ from app.models.sql_models import User
 from app.routers.projects import get_owned_project
 from app.schemas.api_schemas import FileRenameRequest, FileWriteRequest
 from app.sandbox.base import resolve_safe_path
+from app.sandbox.e2b_provider import e2b_sandbox
 from app.services import file_service
 
 router = APIRouter(prefix="/api/projects/{project_id}/files", tags=["files"])
@@ -76,6 +77,8 @@ async def put_content(
         info = file_service.write_workspace_file(Path(project.workspace_path), payload.path, payload.content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if project.sandbox_provider == "e2b":
+        await e2b_sandbox.sync_single_file(project.id, Path(project.workspace_path), info["path"])
     await emit_project_event(
         project.id,
         "file_changed",

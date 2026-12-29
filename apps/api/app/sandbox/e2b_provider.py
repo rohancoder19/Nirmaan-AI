@@ -301,5 +301,24 @@ class E2BSandboxProvider(SandboxProvider):
             )
         return PreviewStatus(running=False, provider=self.name, logs=logs)
 
+    async def sync_single_file(self, project_id: str, workspace: Path, rel_path: str) -> None:
+        """Hot-syncs a single edited file into an already-running E2B sandbox."""
+        sbx = self._sandboxes.get(project_id)
+        if sbx is None:
+            return
+        full = workspace / rel_path
+        if not full.exists() or not full.is_file():
+            return
+        try:
+            data = full.read_bytes()
+            if rel_path in ("vite.config.js", "vite.config.ts", "vite.config.mjs"):
+                txt = data.decode("utf-8", errors="ignore")
+                if "allowedHosts" not in txt and "defineConfig({" in txt:
+                    txt = txt.replace("defineConfig({", "defineConfig({\n  server: { allowedHosts: true },", 1)
+                    data = txt.encode("utf-8")
+            await asyncio.to_thread(sbx.files.write, f"{REMOTE_WORKSPACE}/{rel_path.replace(chr(92), '/')}", data)
+        except Exception:
+            pass
+
 
 e2b_sandbox = E2BSandboxProvider()

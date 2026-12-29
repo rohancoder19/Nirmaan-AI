@@ -64,6 +64,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
 
   const [preview, setPreview] = useState<PreviewStatus>({ running: false, logs: [] });
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewRefreshToken, setPreviewRefreshToken] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
 
   const [showGitHub, setShowGitHub] = useState(false);
@@ -229,6 +230,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
         );
       } else if (evt.type === "file_changed") {
         refreshTree();
+        setPreviewRefreshToken((k) => k + 1);
         if (data.path && String(data.path) === activePath && data.action !== "delete" && data.action !== "mkdir") {
           openFile(String(data.path));
         }
@@ -523,6 +525,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
               <PreviewPanel
                 preview={preview}
                 busy={previewBusy}
+                refreshToken={previewRefreshToken}
                 onStart={handleStartPreview}
                 onStop={handleStopPreview}
               />
