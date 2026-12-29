@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Cpu, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -39,10 +39,12 @@ export default function AuthPage() {
 
   return (
     <div className="min-h-screen bg-[#09090b] flex flex-col items-center justify-center px-4">
-      <Link href="/" className="mb-8 flex items-center gap-2.5">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500">
-          <Cpu className="h-5 w-5 text-white" />
-        </div>
+      <Link href="/" className="mb-8 flex flex-col items-center gap-2">
+        <img
+          src="/nirmaan-logo.jpg"
+          alt="Nirmaan AI — Socho. Likho. Nirmaan Karo."
+          className="h-20 w-20 rounded-full object-cover ring-2 ring-indigo-500/40 shadow-xl shadow-indigo-950/60"
+        />
         <span className="text-lg font-semibold text-white tracking-tight">Nirmaan AI</span>
       </Link>
 

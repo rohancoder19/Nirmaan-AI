@@ -1,4 +1,10 @@
-# Nirmaan AI — Autonomous AI Software Development Agent Platform
+<p align="center">
+  <img src="apps/web/public/nirmaan-logo.jpg" alt="Nirmaan AI" width="160" />
+</p>
+
+# Nirmaan AI (निर्माण AI) — Autonomous AI Software Development Agent Platform
+
+> *"Socho. Likho. Nirmaan Karo."*
 
 An end-to-end, full-stack **Autonomous AI Software Development Agent Platform** inspired by Google Antigravity, Cursor, OpenAI Codex, Lovable, and Bolt.new. Describe any website, web app, API, or software project in natural language and watch an 8-agent LangGraph team plan, design, code, execute, test, debug, and prepare it for deployment inside a browser IDE.
 

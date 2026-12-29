@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Cpu, FolderKanban, LogOut, Settings, Sparkles } from "lucide-react";
+import { FolderKanban, LogOut, Settings, Sparkles } from "lucide-react";
 import { useAuth } from "@/stores/useAuthStore";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -23,9 +23,11 @@ export function Navbar() {
       <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-6">
           <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500 shadow-lg shadow-indigo-950/60">
-              <Cpu className="h-4 w-4 text-white" />
-            </div>
+            <img
+              src="/nirmaan-logo.jpg"
+              alt="Nirmaan AI"
+              className="h-9 w-9 rounded-full object-cover ring-1 ring-indigo-500/40 shadow-lg shadow-indigo-950/60"
+            />
             <div className="flex flex-col leading-none">
               <span className="text-sm font-semibold tracking-tight text-white">
                 Nirmaan AI <span className="text-[11px] font-normal text-indigo-300/90">निर्माण</span>

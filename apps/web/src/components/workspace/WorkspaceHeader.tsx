@@ -10,7 +10,6 @@ import {
   Save,
   Square,
   Loader2,
-  Cpu,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ModelOption, Project } from "@/lib/types";
@@ -62,9 +61,11 @@ export function WorkspaceHeader({
           <ArrowLeft className="h-4 w-4" />
         </Link>
         <div className="flex items-center gap-2 min-w-0">
-          <div className="h-6 w-6 rounded-md bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shrink-0">
-            <Cpu className="h-3.5 w-3.5 text-white" />
-          </div>
+          <img
+            src="/nirmaan-logo.jpg"
+            alt="Nirmaan AI"
+            className="h-7 w-7 rounded-full object-cover ring-1 ring-indigo-500/40 shrink-0"
+          />
           <span className="text-sm font-semibold text-white truncate max-w-[180px]">{project.name}</span>
           <span className={cn("rounded-full border px-2 py-0.5 text-[10px] font-medium capitalize shrink-0", STATUS_COLORS[project.status] || STATUS_COLORS.idle)}>
             {agentRunning ? "building" : project.status}
