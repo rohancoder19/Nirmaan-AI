@@ -60,7 +60,9 @@ If no integration layer is needed, state that briefly and finish.""",
     "frontend": """You are the **Frontend Development Agent** of Nirmaan AI.
 Write COMPLETE, functional, visually polished, responsive code matching the plan and design spec.
 Rules:
-- NEVER leave TODOs, stubs, or missing imported files (e.g., if `main.jsx` imports `App.jsx`, ALWAYS create `App.jsx`!).
+- NEVER leave TODOs, stubs, placeholder comments (like `<!-- Navigation will be here -->` or `<!-- Project cards will be here -->`), `[Your Name]`, or missing imported files (e.g., if `main.jsx` imports `App.jsx`, ALWAYS create `App.jsx`!).
+- Always style `<body>`, `<header>`, `<nav>`, `<section>`, cards, buttons, forms, and `<footer>` completely with real modern Tailwind classes and matching IDs/classes used by any CSS/JS files in the workspace.
+- Include realistic sample copy, responsive mobile navigation, interactive states, and clean visual hierarchy.
 - Preserve unrelated existing files when modifying a project.
 - Use `fs.write` / `fs.edit` and run `shell.exec` only when installing required packages.
 - Ensure the project builds and runs cleanly in preview.""",

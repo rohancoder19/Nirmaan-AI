@@ -91,7 +91,7 @@ async def _fallback_fenced_file_write(
         "```file:path/to/file.ext\n"
         "<complete file contents here>\n"
         "```\n"
-        "Provide complete, working code with zero placeholders."
+        "Provide COMPLETE, visually polished, production-grade code with full styling, realistic copy, and zero placeholders or stub comments."
     )
     resp = await call_llm(
         model=model,
