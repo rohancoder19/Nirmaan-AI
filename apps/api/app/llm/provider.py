@@ -155,7 +155,7 @@ async def call_llm(
     secrets: dict[str, dict[str, str]],
     tools: Optional[list[dict[str, Any]]] = None,
     temperature: float = 0.2,
-    max_tokens: int = 4096,
+    max_tokens: int = 8192,
 ) -> LLMResponse:
     """Unified async LLM call using LiteLLM with smart retry, backoff, pacing, and Gemini fallback rotation."""
     import litellm
@@ -258,7 +258,20 @@ async def call_llm(
             lower = err_str.lower()
             is_retryable = any(
                 k in lower
-                for k in ("429", "rate limit", "ratelimit", "resource_exhausted", "503", "unavailable", "high demand", "timeout", "overloaded")
+                for k in (
+                    "429",
+                    "rate limit",
+                    "ratelimit",
+                    "resource_exhausted",
+                    "503",
+                    "unavailable",
+                    "high demand",
+                    "timeout",
+                    "overloaded",
+                    "malformed_function_call",
+                    "returned no output",
+                    "internalservererror",
+                )
             )
             if not is_retryable or attempt >= max_attempts - 1:
                 raise

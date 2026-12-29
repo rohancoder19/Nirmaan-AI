@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -63,6 +64,66 @@ async def _wait_for_approval(ctx: ToolContext, command: str, reason: str) -> boo
     return False
 
 
+async def _fallback_fenced_file_write(
+    *,
+    agent_name: str,
+    model: str,
+    system_prompt: str,
+    user_task: str,
+    secrets: dict[str, dict[str, str]],
+    ctx: ToolContext,
+    temperature: float,
+) -> tuple[str, list[dict[str, Any]], int]:
+    """Recovers cleanly from provider MALFORMED_FUNCTION_CALL errors by requesting
+    plain-text fenced file blocks (no JSON tool escaping needed) and writing them via MCP."""
+    await emit_project_event(
+        ctx.project_id,
+        "agent_thought",
+        {"content": "Tool-calling returned malformed JSON — switching to direct fenced-file mode.", "message": "Switching to direct fenced-file recovery mode"},
+        run_id=ctx.run_id,
+        agent=agent_name,
+        level="warning",
+        persist=True,
+    )
+    fallback_prompt = (
+        user_task
+        + "\n\nIMPORTANT: Do NOT use function/tool calls. Output each file using this exact fenced block format:\n"
+        "```file:path/to/file.ext\n"
+        "<complete file contents here>\n"
+        "```\n"
+        "Provide complete, working code with zero placeholders."
+    )
+    resp = await call_llm(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": fallback_prompt},
+        ],
+        secrets=secrets,
+        tools=None,
+        temperature=temperature,
+        max_tokens=8192,
+    )
+    trace: list[dict[str, Any]] = []
+    pattern = re.compile(r"```file:([^\n`]+)\r?\n(.*?)```", flags=re.DOTALL)
+    matches = pattern.findall(resp.content or "")
+    for raw_path, body in matches:
+        rel_path = raw_path.strip()
+        if not rel_path:
+            continue
+        outcome = await mcp_registry.invoke("fs.write", ctx, {"path": rel_path, "content": body})
+        trace.append({"tool": "fs.write", "ok": outcome.get("ok", False), "arguments": {"path": rel_path, "size": len(body)}})
+        await emit_project_event(
+            ctx.project_id,
+            "tool_result",
+            {"tool": "fs.write", "ok": outcome.get("ok", False), "message": f"Recovered & wrote {rel_path}"},
+            run_id=ctx.run_id,
+            agent=agent_name,
+            persist=True,
+        )
+    return resp.content or f"Wrote {len(trace)} file(s).", trace, int(resp.usage.get("total_tokens", 0))
+
+
 async def run_agent_with_tools(
     *,
     agent_name: str,
@@ -94,14 +155,29 @@ async def run_agent_with_tools(
             final_text = (final_text + "\n\n[Token budget limit reached for this agent step.]").strip()
             break
 
-        resp = await call_llm(
-            model=model,
-            messages=messages,
-            secrets=secrets,
-            tools=tools if tools else None,
-            temperature=temperature,
-            max_tokens=4096,
-        )
+        try:
+            resp = await call_llm(
+                model=model,
+                messages=messages,
+                secrets=secrets,
+                tools=tools if tools else None,
+                temperature=temperature,
+                max_tokens=8192,
+            )
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            if tools and ("malformed_function_call" in err_lower or "returned no output" in err_lower):
+                fb_text, fb_trace, fb_tok = await _fallback_fenced_file_write(
+                    agent_name=agent_name,
+                    model=model,
+                    system_prompt=system_prompt,
+                    user_task=user_task,
+                    secrets=secrets,
+                    ctx=ctx,
+                    temperature=temperature,
+                )
+                return fb_text, tool_trace + fb_trace, tokens_spent + fb_tok
+            raise
         tokens_spent += int(resp.usage.get("total_tokens", 0))
 
         if resp.content:

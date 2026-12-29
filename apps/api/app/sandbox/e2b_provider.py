@@ -17,16 +17,14 @@ IGNORED_DIRS = {".git", "node_modules", ".next", "__pycache__", ".venv", "venv",
 def _create_sandbox(api_key: str):
     from e2b import Sandbox
 
-    if hasattr(Sandbox, "create"):
-        try:
-            return Sandbox.create(
-                api_key=api_key,
-                network={"allow_public_traffic": True},
-                timeout=3600,
-            )
-        except TypeError:
-            return Sandbox.create(api_key=api_key)
-    return Sandbox(api_key=api_key)
+    try:
+        return Sandbox.create(
+            api_key=api_key,
+            network={"allow_public_traffic": True},
+            timeout=3600,
+        )
+    except TypeError:
+        return Sandbox.create(api_key=api_key)
 
 
 def _sync_workspace_to_sandbox(sbx, workspace: Path) -> int:
