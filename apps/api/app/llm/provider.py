@@ -1,6 +1,9 @@
+import asyncio
 import json
 import logging
 import os
+import re
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -11,6 +14,20 @@ from app.core.config import get_settings
 from app.core.security import decrypt_secret
 
 logger = logging.getLogger(__name__)
+
+# Per-provider lightweight spacing so free-tier RPM limits aren't slammed by concurrent agents
+_PROVIDER_LOCKS: dict[str, asyncio.Lock] = {}
+_PROVIDER_LAST_CALL: dict[str, float] = {}
+_MIN_INTERVAL_SEC: dict[str, float] = {
+    "gemini": 2.5,
+}
+
+GEMINI_FALLBACK_CHAIN = [
+    "gemini/gemini-2.5-flash",
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-2.5-flash-lite",
+    "gemini/gemini-3.1-flash-lite",
+]
 
 
 MODEL_CATALOG: list[dict[str, Any]] = [
@@ -98,7 +115,6 @@ def has_llm_key(model: str, secrets: dict[str, dict[str, str]]) -> bool:
 
 
 def pick_available_model(requested: str, secrets: dict[str, dict[str, str]]) -> tuple[str, bool]:
-    """Returns requested model if key exists, otherwise checks other configured cloud keys."""
     if has_llm_key(requested, secrets):
         return requested, True
     for candidate, prov in [
@@ -111,6 +127,27 @@ def pick_available_model(requested: str, secrets: dict[str, dict[str, str]]) -> 
     return requested, False
 
 
+def _parse_retry_delay(err_text: str, default_wait: float) -> float:
+    m = re.search(r"retry in\s+([0-9]+(?:\.[0-9]+)?)s", err_text, flags=re.IGNORECASE)
+    if m:
+        return min(30.0, max(2.0, float(m.group(1)) + 1.0))
+    return default_wait
+
+
+async def _pace_provider(provider: str) -> None:
+    min_gap = _MIN_INTERVAL_SEC.get(provider, 0.0)
+    if min_gap <= 0:
+        return
+    lock = _PROVIDER_LOCKS.setdefault(provider, asyncio.Lock())
+    async with lock:
+        last = _PROVIDER_LAST_CALL.get(provider, 0.0)
+        now = time.monotonic()
+        wait = min_gap - (now - last)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _PROVIDER_LAST_CALL[provider] = time.monotonic()
+
+
 async def call_llm(
     *,
     model: str,
@@ -120,7 +157,7 @@ async def call_llm(
     temperature: float = 0.2,
     max_tokens: int = 4096,
 ) -> LLMResponse:
-    """Unified async LLM call using LiteLLM supporting OpenAI, Gemini, Anthropic, Ollama & proxies."""
+    """Unified async LLM call using LiteLLM with smart retry, backoff, pacing, and Gemini fallback rotation."""
     import litellm
 
     litellm.drop_params = True
@@ -129,7 +166,6 @@ async def call_llm(
     api_key = creds.get("api_key") or None
     api_base = creds.get("api_base") or None
 
-    # Support global LiteLLM proxy override if configured without direct provider key
     if not api_key and secrets.get("litellm", {}).get("api_key"):
         api_key = secrets["litellm"]["api_key"]
         api_base = secrets["litellm"].get("api_base") or api_base
@@ -140,66 +176,98 @@ async def call_llm(
             f"Add your key in Settings -> API Keys or set it in .env."
         )
 
-    # Normalize bare Gemini key env for litellm compatibility
     if provider == "gemini" and api_key:
         os.environ.setdefault("GEMINI_API_KEY", api_key)
 
-    kwargs: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "api_key": api_key,
-    }
-    if api_base:
-        kwargs["api_base"] = api_base
-    if tools:
-        kwargs["tools"] = tools
-        kwargs["tool_choice"] = "auto"
+    candidates = [model]
+    if provider == "gemini":
+        for alt in GEMINI_FALLBACK_CHAIN:
+            if alt not in candidates:
+                candidates.append(alt)
 
-    response = await litellm.acompletion(**kwargs)
-    choice = response.choices[0]
-    msg = choice.message
+    last_exc: Optional[Exception] = None
+    max_attempts = 5
 
-    content = msg.content or ""
-    if isinstance(content, list):
-        content = "".join(
-            part.get("text", "") if isinstance(part, dict) else str(part) for part in content
-        )
+    for attempt in range(max_attempts):
+        active_model = candidates[min(attempt, len(candidates) - 1)] if attempt > 0 else candidates[0]
+        await _pace_provider(provider)
 
-    parsed_tool_calls: list[LLMToolCall] = []
-    raw_tool_calls_dump: list[dict[str, Any]] = []
-    if getattr(msg, "tool_calls", None):
-        for tc in msg.tool_calls:
-            fn = tc.function
-            try:
-                args = json.loads(fn.arguments) if isinstance(fn.arguments, str) else dict(fn.arguments)
-            except Exception:
-                args = {}
-            parsed_tool_calls.append(LLMToolCall(id=tc.id, name=fn.name, arguments=args))
-            raw_tool_calls_dump.append(
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {"name": fn.name, "arguments": fn.arguments if isinstance(fn.arguments, str) else json.dumps(args)},
-                }
+        kwargs: dict[str, Any] = {
+            "model": active_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "api_key": api_key,
+        }
+        if api_base:
+            kwargs["api_base"] = api_base
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+
+        try:
+            response = await litellm.acompletion(**kwargs)
+            choice = response.choices[0]
+            msg = choice.message
+
+            content = msg.content or ""
+            if isinstance(content, list):
+                content = "".join(
+                    part.get("text", "") if isinstance(part, dict) else str(part) for part in content
+                )
+
+            parsed_tool_calls: list[LLMToolCall] = []
+            raw_tool_calls_dump: list[dict[str, Any]] = []
+            if getattr(msg, "tool_calls", None):
+                for tc in msg.tool_calls:
+                    fn = tc.function
+                    try:
+                        args = json.loads(fn.arguments) if isinstance(fn.arguments, str) else dict(fn.arguments)
+                    except Exception:
+                        args = {}
+                    parsed_tool_calls.append(LLMToolCall(id=tc.id, name=fn.name, arguments=args))
+                    raw_tool_calls_dump.append(
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": fn.name, "arguments": fn.arguments if isinstance(fn.arguments, str) else json.dumps(args)},
+                        }
+                    )
+
+            raw_message: dict[str, Any] = {"role": "assistant", "content": content}
+            if raw_tool_calls_dump:
+                raw_message["tool_calls"] = raw_tool_calls_dump
+
+            usage_obj = getattr(response, "usage", None)
+            usage = {
+                "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
+            }
+
+            return LLMResponse(
+                content=content,
+                tool_calls=parsed_tool_calls,
+                model=getattr(response, "model", active_model) or active_model,
+                raw_message=raw_message,
+                usage=usage,
             )
+        except Exception as exc:
+            last_exc = exc
+            err_str = str(exc)
+            lower = err_str.lower()
+            is_retryable = any(
+                k in lower
+                for k in ("429", "rate limit", "ratelimit", "resource_exhausted", "503", "unavailable", "high demand", "timeout", "overloaded")
+            )
+            if not is_retryable or attempt >= max_attempts - 1:
+                raise
+            wait_sec = _parse_retry_delay(err_str, min(20.0, 2.5 * (attempt + 1)))
+            logger.warning(
+                "LLM call transient error on %s (attempt %d/%d): retrying in %.1fs (%s)",
+                active_model, attempt + 1, max_attempts, wait_sec, err_str[:160],
+            )
+            await asyncio.sleep(wait_sec)
 
-    raw_message: dict[str, Any] = {"role": "assistant", "content": content}
-    if raw_tool_calls_dump:
-        raw_message["tool_calls"] = raw_tool_calls_dump
-
-    usage_obj = getattr(response, "usage", None)
-    usage = {
-        "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
-        "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
-        "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
-    }
-
-    return LLMResponse(
-        content=content,
-        tool_calls=parsed_tool_calls,
-        model=getattr(response, "model", model) or model,
-        raw_message=raw_message,
-        usage=usage,
-    )
+    assert last_exc is not None
+    raise last_exc

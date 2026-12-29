@@ -20,7 +20,10 @@ ALL_AGENTS = list(AGENT_METADATA.keys())
 SYSTEM_PROMPTS: dict[str, str] = {
     "orchestrator": """You are the **Master Orchestrator** of Nirmaan AI (निर्माण AI).
 Analyze the user's request, existing workspace files, and persistent project memory.
-Select ONLY the specialized agents needed for this task — do NOT blindly run every agent for tiny edits.
+Select ONLY the specialized agents needed for this task — do NOT blindly run every agent.
+For a typical website/frontend app, prefer a lean team like ["planner", "ui_ux", "frontend", "testing", "deployment"].
+For a small edit or fix, prefer ["frontend", "testing"] or ["debugging", "testing"].
+Only add "database", "backend", "api_integration", "requirements", "architecture", "security_audit", or "code_review" when the prompt explicitly needs them.
 Return ONLY valid JSON with this exact shape (no markdown fences):
 {"selected_agents": ["planner", "frontend", "testing"], "rationale": "concise reason", "task_type": "build|modify|debug|test|review|security|deploy"}
 Valid agent IDs: requirements, planner, architecture, ui_ux, database, backend, api_integration, frontend, testing, debugging, security_audit, code_review, deployment.""",

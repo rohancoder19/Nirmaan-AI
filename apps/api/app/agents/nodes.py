@@ -112,8 +112,8 @@ def parse_orchestrator_selection(raw: str, mode: str) -> list[str]:
         pass
 
     if mode == "modify":
-        return ["planner", "frontend", "testing", "code_review"]
-    return ["requirements", "planner", "architecture", "ui_ux", "database", "backend", "api_integration", "frontend", "testing", "security_audit", "code_review", "deployment"]
+        return ["planner", "frontend", "testing"]
+    return ["planner", "ui_ux", "frontend", "testing", "deployment"]
 
 
 async def _run_single_agent(state: AgentState, agent_name: str, task: str, max_steps: int = 6) -> tuple[str, list[dict[str, Any]], int]:

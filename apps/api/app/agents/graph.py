@@ -219,7 +219,20 @@ async def execute_autonomous_run(
             )
         except Exception as exc:
             logger.exception("Autonomous run %s failed", run_id)
-            err = str(exc)
+            raw_err = str(exc)
+            lower_err = raw_err.lower()
+            if "429" in lower_err or "resource_exhausted" in lower_err or "rate limit" in lower_err:
+                err = (
+                    "AI provider rate limit hit (429 Free Tier quota exhausted even after automatic retries). "
+                    "Wait ~30 seconds and click Retry / Resume, or add an OpenAI / Anthropic / paid Gemini key in Settings."
+                )
+            elif "503" in lower_err or "unavailable" in lower_err or "high demand" in lower_err:
+                err = (
+                    "AI model is temporarily overloaded (503 Service Unavailable) even after retrying fallback models. "
+                    "Switch model in the top dropdown or retry in a moment."
+                )
+            else:
+                err = raw_err
             run.status = "failed"
             run.error_message = err
             run.finished_at = datetime.now(timezone.utc)
