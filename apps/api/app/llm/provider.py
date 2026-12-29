@@ -226,17 +226,39 @@ async def call_llm(
                     except Exception:
                         args = {}
                     parsed_tool_calls.append(LLMToolCall(id=tc.id, name=fn.name, arguments=args))
-                    raw_tool_calls_dump.append(
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {"name": fn.name, "arguments": fn.arguments if isinstance(fn.arguments, str) else json.dumps(args)},
-                        }
-                    )
+                    fn_entry: dict[str, Any] = {
+                        "name": fn.name,
+                        "arguments": fn.arguments if isinstance(fn.arguments, str) else json.dumps(args),
+                    }
+                    fn_psf = getattr(fn, "provider_specific_fields", None)
+                    if fn_psf:
+                        fn_entry["provider_specific_fields"] = fn_psf
+                    tc_entry: dict[str, Any] = {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": fn_entry,
+                    }
+                    # Preserve Gemini thought_signature / provider_specific_fields / extra_content
+                    tc_psf = getattr(tc, "provider_specific_fields", None)
+                    if tc_psf:
+                        tc_entry["provider_specific_fields"] = tc_psf
+                    tc_extra = getattr(tc, "extra_content", None)
+                    if tc_extra:
+                        tc_entry["extra_content"] = tc_extra
+                    raw_tool_calls_dump.append(tc_entry)
 
             raw_message: dict[str, Any] = {"role": "assistant", "content": content}
             if raw_tool_calls_dump:
                 raw_message["tool_calls"] = raw_tool_calls_dump
+            msg_psf = getattr(msg, "provider_specific_fields", None)
+            if msg_psf:
+                raw_message["provider_specific_fields"] = msg_psf
+            reasoning = getattr(msg, "reasoning_content", None)
+            if reasoning:
+                raw_message["reasoning_content"] = reasoning
+            thinking_blocks = getattr(msg, "thinking_blocks", None)
+            if thinking_blocks:
+                raw_message["thinking_blocks"] = thinking_blocks
 
             usage_obj = getattr(response, "usage", None)
             usage = {

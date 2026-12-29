@@ -166,7 +166,11 @@ async def run_agent_with_tools(
             )
         except Exception as exc:
             err_lower = str(exc).lower()
-            if tools and ("malformed_function_call" in err_lower or "returned no output" in err_lower):
+            if tools and (
+                "malformed_function_call" in err_lower
+                or "returned no output" in err_lower
+                or "thought_signature" in err_lower
+            ):
                 fb_text, fb_trace, fb_tok = await _fallback_fenced_file_write(
                     agent_name=agent_name,
                     model=model,
