@@ -137,6 +137,11 @@ export function PreviewPanel({ preview, busy, onStart, onStop }: PreviewPanelPro
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 Start Dev Server
               </Button>
+              {preview.logs?.length > 0 && (
+                <pre className="mt-4 max-h-40 w-full max-w-md mx-auto overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-left text-[10px] font-mono text-zinc-400 whitespace-pre-wrap">
+                  {preview.logs.slice(-20).join("\n")}
+                </pre>
+              )}
             </div>
           )}
         </div>
