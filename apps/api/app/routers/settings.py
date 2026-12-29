@@ -15,7 +15,7 @@ from app.services import blueprints
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
-SUPPORTED_PROVIDERS = ["openai", "gemini", "anthropic", "litellm", "github", "e2b", "daytona", "vercel"]
+SUPPORTED_PROVIDERS = ["openai", "gemini", "anthropic", "groq", "litellm", "github", "e2b", "daytona", "vercel"]
 
 
 @router.get("/models")
@@ -51,6 +51,7 @@ async def list_api_keys(user: User = Depends(get_current_user), db: AsyncSession
         "openai": bool(settings.openai_api_key),
         "gemini": bool(settings.gemini_api_key),
         "anthropic": bool(settings.anthropic_api_key),
+        "groq": bool(settings.groq_api_key),
         "litellm": bool(settings.litellm_api_key),
         "github": bool(settings.github_token),
         "e2b": bool(settings.e2b_api_key),

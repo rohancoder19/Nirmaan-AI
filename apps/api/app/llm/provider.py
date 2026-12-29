@@ -41,6 +41,9 @@ MODEL_CATALOG: list[dict[str, Any]] = [
     {"id": "gemini/gemini-2.5-flash", "provider": "gemini", "label": "Gemini 2.5 Flash", "tier": "fast", "supports_tools": True},
     {"id": "gemini/gemini-3.5-flash", "provider": "gemini", "label": "Gemini 3.5 Flash", "tier": "fast", "supports_tools": True},
     {"id": "gemini/gemini-3.1-pro-preview", "provider": "gemini", "label": "Gemini 3.1 Pro", "tier": "flagship", "supports_tools": True},
+    {"id": "groq/openai/gpt-oss-120b", "provider": "groq", "label": "GPT-OSS 120B (Groq)", "tier": "flagship", "supports_tools": True},
+    {"id": "groq/qwen/qwen3.8-27b", "provider": "groq", "label": "Qwen 3.8 27B (Groq)", "tier": "fast", "supports_tools": True},
+    {"id": "groq/openai/gpt-oss-20b", "provider": "groq", "label": "GPT-OSS 20B (Groq)", "tier": "fast", "supports_tools": True},
     {"id": "ollama/qwen2.5-coder:14b", "provider": "ollama", "label": "Qwen 2.5 Coder 14B (Ollama)", "tier": "local", "supports_tools": True},
     {"id": "ollama/deepseek-coder-v2", "provider": "ollama", "label": "DeepSeek Coder V2 (Ollama)", "tier": "local", "supports_tools": True},
 ]
@@ -64,6 +67,8 @@ class LLMResponse:
 
 def infer_provider(model: str) -> str:
     lower = model.lower()
+    if lower.startswith("groq/"):
+        return "groq"
     if lower.startswith("anthropic/") or "claude" in lower:
         return "anthropic"
     if lower.startswith("gemini/") or lower.startswith("vertex_ai/") or "gemini" in lower:
@@ -84,6 +89,7 @@ async def resolve_user_secrets(db: AsyncSession, user_id: str) -> dict[str, dict
         "openai": {"api_key": settings.openai_api_key, "api_base": ""},
         "gemini": {"api_key": settings.gemini_api_key, "api_base": ""},
         "anthropic": {"api_key": settings.anthropic_api_key, "api_base": ""},
+        "groq": {"api_key": settings.groq_api_key, "api_base": ""},
         "litellm": {"api_key": settings.litellm_api_key, "api_base": settings.litellm_api_base},
         "ollama": {"api_key": "ollama", "api_base": settings.ollama_api_base},
         "github": {"api_key": settings.github_token, "api_base": "https://api.github.com"},
@@ -178,10 +184,16 @@ async def call_llm(
 
     if provider == "gemini" and api_key:
         os.environ.setdefault("GEMINI_API_KEY", api_key)
+    if provider == "groq" and api_key:
+        os.environ.setdefault("GROQ_API_KEY", api_key)
 
     candidates = [model]
     if provider == "gemini":
         for alt in GEMINI_FALLBACK_CHAIN:
+            if alt not in candidates:
+                candidates.append(alt)
+    elif provider == "groq":
+        for alt in ("groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b", "groq/openai/gpt-oss-20b"):
             if alt not in candidates:
                 candidates.append(alt)
 
