@@ -29,9 +29,23 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def init_db() -> None:
+    from sqlalchemy import text
     from app.models import sql_models  # noqa: F401
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Lightweight additive column migration for existing SQLite databases
+        if settings.database_url.startswith("sqlite"):
+            cols = await conn.execute(text("PRAGMA table_info(agent_runs)"))
+            existing = {row[1] for row in cols.fetchall()}
+            migrations = [
+                ("selected_agents_json", "TEXT"),
+                ("checkpoint_json", "TEXT"),
+                ("tokens_used", "INTEGER DEFAULT 0"),
+                ("token_budget", "INTEGER DEFAULT 200000"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing:
+                    await conn.execute(text(f"ALTER TABLE agent_runs ADD COLUMN {col_name} {col_def}"))
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

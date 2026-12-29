@@ -57,14 +57,43 @@ class AgentRunResponse(BaseModel):
     model: str
     status: str
     current_agent: Optional[str] = None
+    selected_agents_json: Optional[str] = None
     iteration: int
     debug_retries: int
+    tokens_used: int = 0
+    token_budget: int = 200000
     summary: Optional[str] = None
     error_message: Optional[str] = None
     started_at: datetime
     finished_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+
+class MemoryUpsertRequest(BaseModel):
+    category: str = Field(min_length=1, max_length=48)
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: str = Field(pattern="^(approved|rejected)$")
+
+
+class GitBranchCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    checkout: bool = True
+
+
+class GitCloneRequest(BaseModel):
+    repo_url: str = Field(min_length=1)
+
+
+class GitHubPRRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = ""
+    head: str = "main"
+    base: str = "main"
 
 
 class ProjectResponse(BaseModel):
@@ -103,11 +132,12 @@ class FileRenameRequest(BaseModel):
 # --- Agents ---
 class AgentRunRequest(BaseModel):
     prompt: str = Field(min_length=1)
-    mode: str = "auto"  # auto|build|modify|debug|test|deploy
+    mode: str = "auto"  # auto|build|modify|debug|test|review|security|deploy
     model: Optional[str] = None
     agent_models: Optional[dict[str, str]] = None
     auto_preview: bool = True
     max_debug_retries: Optional[int] = None
+    token_budget: Optional[int] = None
 
 
 class AgentDebugRequest(BaseModel):

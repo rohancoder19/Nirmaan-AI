@@ -11,7 +11,7 @@ async def run_automated_checks(
     preview_url: str | None = None,
     sandbox_provider: str = "local",
 ) -> dict[str, Any]:
-    """Runs stack-appropriate verification: build/syntax checks, pytest, and Playwright E2E if available."""
+    """Runs stack-appropriate verification: build/syntax, pytest, and deep Playwright E2E."""
     provider = get_sandbox_provider(sandbox_provider)
     checks: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -23,15 +23,30 @@ async def run_automated_checks(
             data = json.loads(pkg_json.read_text(encoding="utf-8"))
             scripts = data.get("scripts", {})
             if "build" in scripts:
-                res = await provider.exec_command(project_id, workspace, "npm run build", timeout=120)
+                res = await provider.exec_command(
+                    project_id,
+                    workspace,
+                    "npm run build",
+                    timeout=120,
+                )
                 ok = res.exit_code == 0
-                checks.append({"name": "npm run build", "passed": ok, "exit_code": res.exit_code, "output": (res.stdout + "\n" + res.stderr)[-2500:]})
+                checks.append({
+                    "name": "npm run build",
+                    "passed": ok,
+                    "exit_code": res.exit_code,
+                    "output": (res.stdout + "\n" + res.stderr)[-2500:],
+                })
                 if not ok:
                     errors.append(f"Build failed:\n{(res.stderr or res.stdout)[-2000:]}")
             elif "test" in scripts:
                 res = await provider.exec_command(project_id, workspace, "npm test -- --watchAll=false", timeout=90)
                 ok = res.exit_code == 0
-                checks.append({"name": "npm test", "passed": ok, "exit_code": res.exit_code, "output": (res.stdout + "\n" + res.stderr)[-2500:]})
+                checks.append({
+                    "name": "npm test",
+                    "passed": ok,
+                    "exit_code": res.exit_code,
+                    "output": (res.stdout + "\n" + res.stderr)[-2500:],
+                })
                 if not ok:
                     errors.append(f"Tests failed:\n{(res.stderr or res.stdout)[-2000:]}")
         except Exception as exc:
@@ -40,14 +55,14 @@ async def run_automated_checks(
     # 2. Python syntax & pytest check
     py_files = [p for p in workspace.rglob("*.py") if ".venv" not in p.parts and "node_modules" not in p.parts]
     if py_files:
-        res = await provider.exec_command(
-            project_id,
-            workspace,
-            'python -m compileall -q .',
-            timeout=60,
-        )
+        res = await provider.exec_command(project_id, workspace, "python -m compileall -q .", timeout=60)
         ok = res.exit_code == 0
-        checks.append({"name": "python compileall", "passed": ok, "exit_code": res.exit_code, "output": (res.stdout + "\n" + res.stderr)[-2000:]})
+        checks.append({
+            "name": "python compileall",
+            "passed": ok,
+            "exit_code": res.exit_code,
+            "output": (res.stdout + "\n" + res.stderr)[-2000:],
+        })
         if not ok:
             errors.append(f"Python syntax error:\n{(res.stderr or res.stdout)[-2000:]}")
 
@@ -55,41 +70,56 @@ async def run_automated_checks(
         if has_tests:
             res = await provider.exec_command(project_id, workspace, "python -m pytest -q", timeout=90)
             ok = res.exit_code == 0
-            checks.append({"name": "pytest", "passed": ok, "exit_code": res.exit_code, "output": (res.stdout + "\n" + res.stderr)[-2500:]})
+            checks.append({
+                "name": "pytest",
+                "passed": ok,
+                "exit_code": res.exit_code,
+                "output": (res.stdout + "\n" + res.stderr)[-2500:],
+            })
             if not ok:
-                errors.append(f"Pytest failed:\n{(res.stderr or res.stdout)[-2000:]}")
+                errors.append(f"Pytest failed:\n{(res.stderr or res.stdout)[-2500:]}")
 
-    # 3. Playwright smoke check against running preview URL (if provided)
+    # 3. Deep Playwright check against running preview URL
     if preview_url:
-        pw_res = await run_playwright_smoke(project_id, workspace, preview_url, sandbox_provider)
+        pw_res = await run_playwright_deep_check(project_id, workspace, preview_url, sandbox_provider)
         checks.append(pw_res)
         if not pw_res["passed"]:
-            errors.append(f"Playwright check failed:\n{pw_res['output']}")
+            errors.append(f"Playwright deep check failed:\n{pw_res['output']}")
 
-    # 4. Basic HTML check if static project
+    # 4. Static HTML check fallback
     if not checks and (workspace / "index.html").exists():
         html = (workspace / "index.html").read_text(encoding="utf-8", errors="replace")
         has_root = "<html" in html.lower() or "<!doctype" in html.lower()
-        checks.append({"name": "static index.html check", "passed": has_root, "exit_code": 0 if has_root else 1, "output": "Valid HTML structure detected." if has_root else "Missing <!DOCTYPE html> or <html> tag."})
+        checks.append({
+            "name": "static index.html check",
+            "passed": has_root,
+            "exit_code": 0 if has_root else 1,
+            "output": "Valid HTML structure detected." if has_root else "Missing <!DOCTYPE html> or <html> tag.",
+        })
         if not has_root:
             errors.append("index.html is missing <!DOCTYPE html> or <html> tag.")
 
-    passed = len(errors) == 0
     return {
-        "passed": passed,
+        "passed": len(errors) == 0,
         "checks": checks,
         "errors": errors,
         "error_summary": "\n\n".join(errors),
     }
 
 
-async def run_playwright_smoke(
+async def run_playwright_deep_check(
     project_id: str,
     workspace: Path,
     url: str,
     sandbox_provider: str = "local",
 ) -> dict[str, Any]:
-    """Executes a headless Playwright smoke test capturing console errors, page errors, and HTTP status."""
+    """Deep Playwright verification: console/page errors, failed network requests,
+    desktop & mobile horizontal overflow check, interactive link count, and screenshots."""
+    screenshots_dir = workspace / ".nirmaan" / "screenshots"
+    screenshots_dir.mkdir(parents=True, exist_ok=True)
+    desktop_shot = (screenshots_dir / "desktop.png").as_posix()
+    mobile_shot = (screenshots_dir / "mobile.png").as_posix()
+
     script = f"""
 import json, sys
 try:
@@ -98,30 +128,59 @@ except Exception as e:
     print(json.dumps({{"skipped": True, "reason": f"Playwright not installed: {{e}}"}}))
     sys.exit(0)
 
-errors = []
+page_errors = []
 console_errors = []
+failed_requests = []
+
 with sync_playwright() as p:
     try:
         browser = p.chromium.launch(headless=True)
     except Exception as e:
         print(json.dumps({{"skipped": True, "reason": f"Chromium not installed (run playwright install chromium): {{e}}"}}))
         sys.exit(0)
-    page = browser.new_page()
-    page.on("pageerror", lambda err: errors.append(str(err)))
+
+    context = browser.new_context(viewport={{"width": 1280, "height": 720}})
+    page = context.new_page()
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-    resp = page.goto({url!r}, wait_until="networkidle", timeout=20000)
+    page.on("response", lambda r: failed_requests.append({{"url": r.url, "status": r.status}}) if r.status >= 400 else None)
+
+    resp = page.goto({url!r}, wait_until="networkidle", timeout=25000)
     status = resp.status if resp else 0
     title = page.title()
-    body_len = len((page.inner_text("body") or "").strip())
+    body_text = (page.inner_text("body") or "").strip()
+    body_len = len(body_text)
+    desktop_overflow = page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth + 2")
+    buttons_count = page.locator("button").count()
+    links_count = page.locator("a").count()
+    try:
+        page.screenshot(path={desktop_shot!r}, full_page=False)
+    except Exception:
+        pass
+
+    # Mobile responsive check
+    page.set_viewport_size({{"width": 390, "height": 844}})
+    page.wait_for_timeout(300)
+    mobile_overflow = page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth + 2")
+    try:
+        page.screenshot(path={mobile_shot!r}, full_page=False)
+    except Exception:
+        pass
+
     browser.close()
-    ok = (200 <= status < 400) and len(errors) == 0 and body_len > 0
+    ok = (200 <= status < 400) and len(page_errors) == 0 and body_len > 0 and len(failed_requests) == 0
     print(json.dumps({{
         "passed": ok,
         "status": status,
         "title": title,
         "body_length": body_len,
-        "page_errors": errors,
-        "console_errors": console_errors[:10]
+        "buttons_count": buttons_count,
+        "links_count": links_count,
+        "desktop_overflow": bool(desktop_overflow),
+        "mobile_overflow": bool(mobile_overflow),
+        "page_errors": page_errors[:10],
+        "console_errors": console_errors[:10],
+        "failed_requests": failed_requests[:10],
     }}))
     sys.exit(0 if ok else 1)
 """
@@ -130,27 +189,28 @@ with sync_playwright() as p:
         project_id,
         workspace,
         f'python -c "{script.replace(chr(34), chr(92) + chr(34))}"',
-        timeout=45,
+        timeout=60,
     )
     try:
         parsed = json.loads((res.stdout or "").strip().splitlines()[-1])
         if parsed.get("skipped"):
             return {
-                "name": "playwright smoke",
+                "name": "playwright deep check",
                 "passed": True,
                 "skipped": True,
                 "exit_code": 0,
                 "output": parsed.get("reason", "Skipped"),
             }
         return {
-            "name": "playwright smoke",
+            "name": "playwright deep check",
             "passed": bool(parsed.get("passed")),
             "exit_code": res.exit_code,
+            "details": parsed,
             "output": json.dumps(parsed, indent=2),
         }
     except Exception:
         return {
-            "name": "playwright smoke",
+            "name": "playwright deep check",
             "passed": res.exit_code == 0,
             "exit_code": res.exit_code,
             "output": (res.stdout + "\n" + res.stderr)[-2000:],

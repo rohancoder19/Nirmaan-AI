@@ -27,8 +27,10 @@ export function Navbar() {
               <Cpu className="h-4 w-4 text-white" />
             </div>
             <div className="flex flex-col leading-none">
-              <span className="text-sm font-semibold tracking-tight text-white">Nirmaan AI</span>
-              <span className="text-[10px] text-zinc-500 font-medium">Autonomous Dev Studio</span>
+              <span className="text-sm font-semibold tracking-tight text-white">
+                Nirmaan AI <span className="text-[11px] font-normal text-indigo-300/90">निर्माण</span>
+              </span>
+              <span className="text-[10px] text-zinc-500 font-medium">Socho. Likho. Nirmaan Karo.</span>
             </div>
           </Link>
 

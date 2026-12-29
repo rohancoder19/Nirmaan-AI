@@ -156,14 +156,13 @@ export default function HomePage() {
           <div className="flex flex-col items-center text-center">
             <Badge className="mb-5 border-indigo-500/30 bg-indigo-500/10 text-indigo-300 px-3 py-1">
               <Sparkles className="h-3 w-3" />
-              8-Agent LangGraph Orchestrator · MCP · Playwright · Docker/E2B/Daytona
+              निर्माण AI · 14-Agent Dynamic LangGraph · MCP · Playwright · E2B/Docker/Daytona
             </Badge>
             <h1 className="text-4xl sm:text-6xl font-semibold tracking-tight text-white max-w-3xl leading-[1.1]">
-              Describe it. Watch your{" "}
+              Socho. Likho.{" "}
               <span className="bg-gradient-to-r from-indigo-400 via-violet-400 to-cyan-400 bg-clip-text text-transparent">
-                autonomous AI team
-              </span>{" "}
-              ship it.
+                Nirmaan Karo.
+              </span>
             </h1>
             <p className="mt-4 text-base sm:text-lg text-zinc-400 max-w-2xl">
               Nirmaan AI plans architecture, designs responsive UI, writes full-stack code, executes commands in isolated sandboxes, runs Playwright tests, self-heals bugs, and prepares deployments.

@@ -9,9 +9,32 @@ from app.core.security import get_current_user
 from app.models.sql_models import User
 from app.routers.projects import get_owned_project
 from app.schemas.api_schemas import FileRenameRequest, FileWriteRequest
+from app.sandbox.base import resolve_safe_path
 from app.services import file_service
 
 router = APIRouter(prefix="/api/projects/{project_id}/files", tags=["files"])
+
+
+@router.post("/mkdir")
+async def make_dir(
+    project_id: str,
+    path: str = Query(..., min_length=1),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await get_owned_project(db, project_id, user.id)
+    try:
+        target = resolve_safe_path(Path(project.workspace_path), path)
+        target.mkdir(parents=True, exist_ok=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await emit_project_event(
+        project.id,
+        "file_changed",
+        {"action": "mkdir", "path": path, "message": f"Created folder {path}"},
+        persist=False,
+    )
+    return {"created": path}
 
 
 @router.get("/tree")

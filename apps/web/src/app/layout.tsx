@@ -3,9 +3,9 @@ import "./globals.css";
 import { AuthProvider } from "@/stores/useAuthStore";
 
 export const metadata: Metadata = {
-  title: "Nirmaan AI — Autonomous AI Software Development Platform",
+  title: "Nirmaan AI (निर्माण AI) — Socho. Likho. Nirmaan Karo.",
   description:
-    "Build full-stack websites, web apps, and software autonomously with an 8-agent LangGraph AI team, Monaco IDE, MCP tools, sandbox execution, Playwright testing, and live preview.",
+    "Autonomous AI software engineering platform with a 14-agent dynamic LangGraph orchestrator, Monaco IDE, MCP tools, Docker/E2B/Daytona sandboxes, Playwright self-healing, and live preview.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

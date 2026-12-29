@@ -2,8 +2,58 @@ from typing import Any
 
 from app.core.events import emit_project_event
 from app.mcp.registry import MCPTool, ToolContext, mcp_registry
+from app.sandbox.base import resolve_safe_path
 from app.sandbox.factory import get_sandbox_provider
-from app.services import deploy_service, file_service, git_service, test_service
+from app.services import deploy_service, file_service, git_service, memory_service, test_service
+
+
+async def _fs_mkdir(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    path = str(args.get("path", "")).strip()
+    target = resolve_safe_path(ctx.workspace, path)
+    target.mkdir(parents=True, exist_ok=True)
+    await emit_project_event(
+        ctx.project_id,
+        "file_changed",
+        {"action": "mkdir", "path": path, "message": f"Created folder {path}"},
+        run_id=ctx.run_id,
+        agent=ctx.agent_name,
+        persist=False,
+    )
+    return {"created": path}
+
+
+async def _fs_retrieve_context(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    query = str(args.get("query", ""))
+    top_k = int(args.get("top_k", 6))
+    hits = memory_service.retrieve_relevant_files(ctx.workspace, query, top_k=top_k)
+    return {"hits": hits, "count": len(hits)}
+
+
+async def _security_scan(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    """Static regex scan for hardcoded secrets, unsafe eval/exec, SQL concat, and innerHTML."""
+    import re
+    patterns = [
+        ("hardcoded_secret", r"(?i)(api[_-]?key|secret|password|token)\s*[:=]\s*['\"][A-Za-z0-9_\-]{16,}['\"]"),
+        ("unsafe_eval", r"\beval\s*\("),
+        ("unsafe_exec", r"\bexec\s*\("),
+        ("dangerously_set_html", r"dangerouslySetInnerHTML"),
+        ("shell_true", r"shell\s*=\s*True"),
+    ]
+    findings: list[dict[str, Any]] = []
+    for rel in file_service.list_flat_files(ctx.workspace, limit=200):
+        if rel.endswith((".md", ".lock", ".json", ".svg", ".png", ".jpg")):
+            continue
+        try:
+            text = file_service.read_workspace_file(ctx.workspace, rel)
+        except Exception:
+            continue
+        for idx, line in enumerate(text.splitlines(), start=1):
+            for kind, pat in patterns:
+                if re.search(pat, line):
+                    findings.append({"path": rel, "line": idx, "rule": kind, "snippet": line.strip()[:160]})
+                    if len(findings) >= 60:
+                        return {"findings": findings, "count": len(findings), "truncated": True}
+    return {"findings": findings, "count": len(findings), "truncated": False}
 
 
 async def _fs_list(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -214,6 +264,28 @@ def register_builtin_tools() -> None:
                 "required": ["query"],
             },
             handler=_fs_search,
+        ),
+        MCPTool(
+            name="fs.mkdir",
+            description="Create a directory (and missing parents) inside the project workspace.",
+            input_schema={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+            handler=_fs_mkdir,
+        ),
+        MCPTool(
+            name="fs.retrieve_context",
+            description="Semantically rank and retrieve the most relevant workspace files for a natural-language query.",
+            input_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "top_k": {"type": "integer", "default": 6}},
+                "required": ["query"],
+            },
+            handler=_fs_retrieve_context,
+        ),
+        MCPTool(
+            name="security.scan",
+            description="Run a lightweight static security scan for hardcoded secrets, unsafe eval/exec, shell=True, and XSS sinks.",
+            input_schema={"type": "object", "properties": {}},
+            handler=_security_scan,
         ),
         MCPTool(
             name="shell.exec",

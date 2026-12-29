@@ -16,6 +16,7 @@ import type {
   AgentLogEntry,
   ChatMessage,
   FileNode,
+  GitStatus,
   ModelOption,
   PreviewStatus,
   Project,
@@ -27,7 +28,7 @@ import { SourceControlPanel } from "./SourceControlPanel";
 import { McpToolsPanel } from "./McpToolsPanel";
 import { CodeEditor } from "./CodeEditor";
 import { TerminalPanel } from "./TerminalPanel";
-import { AgentChatPanel } from "./AgentChatPanel";
+import { AgentChatPanel, type PendingApproval } from "./AgentChatPanel";
 import type { AgentNodeStatus } from "./AgentPipeline";
 import { PreviewPanel } from "./PreviewPanel";
 import { GitHubModal } from "./GitHubModal";
@@ -39,20 +40,26 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
 
   const [project, setProject] = useState<Project | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
-  const [selectedModel, setSelectedModel] = useState("openai/gpt-4o-mini");
+  const [selectedModel, setSelectedModel] = useState("gemini/gemini-2.5-flash");
 
   const [leftTab, setLeftTab] = useState<"files" | "git" | "mcp">("files");
   const [rightTab, setRightTab] = useState<"chat" | "preview">("chat");
 
   const [tree, setTree] = useState<FileNode[]>([]);
+  const [gitFileStatuses, setGitFileStatuses] = useState<Record<string, string>>({});
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [contents, setContents] = useState<Record<string, string>>({});
   const [dirtyPaths, setDirtyPaths] = useState<Set<string>>(new Set());
+  const [diffText, setDiffText] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [logs, setLogs] = useState<AgentLogEntry[]>([]);
   const [agentStatuses, setAgentStatuses] = useState<Record<string, AgentNodeStatus>>({});
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
+  const [tokensUsed, setTokensUsed] = useState(0);
+  const [tokenBudget, setTokenBudget] = useState(200000);
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [agentRunning, setAgentRunning] = useState(false);
 
   const [preview, setPreview] = useState<PreviewStatus>({ running: false, logs: [] });
@@ -64,8 +71,16 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
   const [loading, setLoading] = useState(true);
 
   const refreshTree = useCallback(async () => {
-    const res = await apiFetch<{ tree: FileNode[] }>(`/api/projects/${projectId}/files/tree`);
+    const [res, git] = await Promise.all([
+      apiFetch<{ tree: FileNode[] }>(`/api/projects/${projectId}/files/tree`),
+      apiFetch<GitStatus>(`/api/projects/${projectId}/git/status`).catch(() => null),
+    ]);
     setTree(res.tree || []);
+    if (git) {
+      const map: Record<string, string> = {};
+      for (const f of git.files) map[f.path] = f.status;
+      setGitFileStatuses(map);
+    }
   }, [projectId]);
 
   const refreshPreview = useCallback(async () => {
@@ -80,6 +95,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
 
   const openFile = useCallback(
     async (path: string) => {
+      setDiffText(null);
       setActivePath(path);
       setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
       try {
@@ -88,6 +104,15 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
         );
         setContents((prev) => ({ ...prev, [path]: res.content }));
       } catch {}
+    },
+    [projectId]
+  );
+
+  const handleOpenDiff = useCallback(
+    async (filePath?: string) => {
+      const q = filePath ? `?path=${encodeURIComponent(filePath)}` : "";
+      const res = await apiFetch<{ diff: string }>(`/api/projects/${projectId}/git/diff${q}`);
+      setDiffText(res.diff ?? "");
     },
     [projectId]
   );
@@ -102,26 +127,33 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
     let mounted = true;
     (async () => {
       try {
-        const [proj, mRes, tRes, msgRes, logRes, pvRes] = await Promise.all([
+        const [proj, mRes, tRes, gitRes, msgRes, logRes, pvRes, apRes] = await Promise.all([
           apiFetch<Project>(`/api/projects/${projectId}`),
           apiFetch<{ models: ModelOption[] }>("/api/settings/models"),
           apiFetch<{ tree: FileNode[] }>(`/api/projects/${projectId}/files/tree`),
+          apiFetch<GitStatus>(`/api/projects/${projectId}/git/status`).catch(() => null),
           apiFetch<ChatMessage[]>(`/api/projects/${projectId}/messages`),
           apiFetch<AgentLogEntry[]>(`/api/projects/${projectId}/logs`),
           apiFetch<PreviewStatus>(`/api/projects/${projectId}/preview/status`),
+          apiFetch<PendingApproval[]>(`/api/projects/${projectId}/agents/approvals`).catch(() => []),
         ]);
         if (!mounted) return;
         setProject(proj);
         setSelectedModel(proj.default_model);
         setModels(mRes.models || []);
         setTree(tRes.tree || []);
+        if (gitRes) {
+          const map: Record<string, string> = {};
+          for (const f of gitRes.files) map[f.path] = f.status;
+          setGitFileStatuses(map);
+        }
         setMessages(msgRes || []);
         setLogs(logRes || []);
         setPreview(pvRes);
+        setApprovals(apRes || []);
         if (proj.latest_run && ["queued", "running"].includes(proj.latest_run.status)) {
           setAgentRunning(true);
         }
-        // Auto-open first file
         const firstFile = tRes.tree?.find((n) => n.type === "file");
         if (firstFile) openFile(firstFile.path);
       } catch {
@@ -163,15 +195,41 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
       if (evt.type === "run_started") {
         setAgentRunning(true);
         setAgentStatuses({});
+        setSelectedAgents([]);
+        setTokensUsed(0);
+        if (data.token_budget) setTokenBudget(Number(data.token_budget));
         refreshMessages();
+      } else if (evt.type === "orchestrator_plan" && Array.isArray(data.selected_agents)) {
+        setSelectedAgents(data.selected_agents.map(String));
       } else if (evt.type === "agent_start" && data.agent) {
         setAgentStatuses((s) => ({ ...s, [String(data.agent)]: "running" }));
       } else if (evt.type === "agent_complete" && data.agent) {
         const st = data.status === "failed" ? "failed" : "completed";
         setAgentStatuses((s) => ({ ...s, [String(data.agent)]: st }));
+        if (data.tokens_used) setTokensUsed((t) => t + Number(data.tokens_used));
+      } else if (evt.type === "approval_required" && data.approval_id) {
+        setApprovals((prev) => [
+          {
+            id: String(data.approval_id),
+            agent: String(data.agent || "agent"),
+            title: String(data.title || "Approval required"),
+            details: String(data.details || ""),
+            status: "pending",
+          },
+          ...prev,
+        ]);
+        setRightTab("chat");
+      } else if (evt.type === "approval_decided" && data.approval_id) {
+        setApprovals((prev) =>
+          prev.map((a) =>
+            a.id === String(data.approval_id)
+              ? { ...a, status: (data.decision as "approved" | "rejected") || "approved" }
+              : a
+          )
+        );
       } else if (evt.type === "file_changed") {
         refreshTree();
-        if (data.path && String(data.path) === activePath && data.action !== "delete") {
+        if (data.path && String(data.path) === activePath && data.action !== "delete" && data.action !== "mkdir") {
           openFile(String(data.path));
         }
       } else if (evt.type === "preview_status") {
@@ -179,6 +237,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
         if (data.running) setRightTab("preview");
       } else if (evt.type === "run_completed" || evt.type === "run_failed") {
         setAgentRunning(false);
+        if (data.tokens_used) setTokensUsed(Number(data.tokens_used));
         refreshTree();
         refreshMessages();
         refreshPreview();
@@ -208,8 +267,9 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
         next.delete(path);
         return next;
       });
+      refreshTree();
     },
-    [projectId, contents]
+    [projectId, contents, refreshTree]
   );
 
   async function handleCreateFile(path: string) {
@@ -221,6 +281,11 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
     await openFile(path);
   }
 
+  async function handleCreateFolder(path: string) {
+    await apiFetch(`/api/projects/${projectId}/files/mkdir?path=${encodeURIComponent(path)}`, { method: "POST" });
+    await refreshTree();
+  }
+
   async function handleDeleteFile(path: string) {
     await apiFetch(`/api/projects/${projectId}/files?path=${encodeURIComponent(path)}`, { method: "DELETE" });
     setOpenTabs((prev) => prev.filter((p) => p !== path));
@@ -228,10 +293,19 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
     await refreshTree();
   }
 
+  async function handleDecideApproval(id: string, decision: "approved" | "rejected") {
+    await apiFetch(`/api/projects/${projectId}/agents/approvals/${id}`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    });
+    setApprovals((prev) => prev.map((a) => (a.id === id ? { ...a, status: decision } : a)));
+  }
+
   async function handleSendPrompt(prompt: string, mode = "auto") {
     setMessages((prev) => [...prev, { role: "user", content: prompt, timestamp: new Date().toISOString() }]);
     setAgentRunning(true);
     setAgentStatuses({});
+    setSelectedAgents([]);
     try {
       await apiFetch(`/api/projects/${projectId}/agents/run`, {
         method: "POST",
@@ -301,7 +375,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
     return (
       <div className="h-screen bg-[#09090b] flex items-center justify-center text-zinc-400">
         <Loader2 className="h-5 w-5 animate-spin mr-2 text-indigo-400" />
-        Loading Nirmaan IDE...
+        Loading Nirmaan AI (निर्माण AI) IDE...
       </div>
     );
   }
@@ -326,9 +400,8 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
         wsConnected={wsConnected}
       />
 
-      {/* 3-Section Autonomous IDE Workspace */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* LEFT SECTION: Activity Rail + File Explorer / Source Control / MCP */}
+        {/* LEFT SECTION */}
         <aside className="w-[260px] shrink-0 hidden md:flex border-r border-zinc-800/90 min-h-0">
           <div className="w-10 shrink-0 border-r border-zinc-800/80 bg-[#0a0a0e] flex flex-col items-center py-2 gap-1.5">
             {[
@@ -360,18 +433,20 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
                 tree={tree}
                 activePath={activePath}
                 dirtyPaths={dirtyPaths}
+                gitStatuses={gitFileStatuses}
                 onSelectFile={openFile}
                 onCreateFile={handleCreateFile}
+                onCreateFolder={handleCreateFolder}
                 onDeleteFile={handleDeleteFile}
                 onRefresh={refreshTree}
               />
             )}
-            {leftTab === "git" && <SourceControlPanel projectId={projectId} />}
+            {leftTab === "git" && <SourceControlPanel projectId={projectId} onOpenDiff={handleOpenDiff} />}
             {leftTab === "mcp" && <McpToolsPanel />}
           </div>
         </aside>
 
-        {/* CENTER SECTION: Monaco Code Editor + Integrated Terminal */}
+        {/* CENTER SECTION */}
         <section className="flex-1 min-w-0 flex flex-col min-h-0">
           <div className="flex-[65] min-h-0">
             <CodeEditor
@@ -379,6 +454,8 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
               activePath={activePath}
               contents={contents}
               dirtyPaths={dirtyPaths}
+              diffText={diffText}
+              onCloseDiff={() => setDiffText(null)}
               onSelectTab={(p) => setActivePath(p)}
               onCloseTab={(p) => {
                 setOpenTabs((prev) => {
@@ -404,8 +481,8 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
           </div>
         </section>
 
-        {/* RIGHT SECTION: AI Agent Chat & Live Application Preview */}
-        <aside className="w-[380px] xl:w-[430px] shrink-0 border-l border-zinc-800/90 flex flex-col min-h-0">
+        {/* RIGHT SECTION */}
+        <aside className="w-[390px] xl:w-[440px] shrink-0 border-l border-zinc-800/90 flex flex-col min-h-0">
           <div className="h-9 shrink-0 flex items-center gap-1 px-2 border-b border-zinc-800/80 bg-[#0c0c10]">
             <button
               onClick={() => setRightTab("chat")}
@@ -415,7 +492,7 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
               )}
             >
               <Bot className="h-3.5 w-3.5 text-indigo-400" />
-              AI Agents
+              AI Agents (14)
             </button>
             <button
               onClick={() => setRightTab("preview")}
@@ -433,6 +510,11 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
               <AgentChatPanel
                 messages={messages}
                 agentStatuses={agentStatuses}
+                selectedAgents={selectedAgents}
+                tokensUsed={tokensUsed}
+                tokenBudget={tokenBudget}
+                approvals={approvals}
+                onDecideApproval={handleDecideApproval}
                 running={agentRunning}
                 onSendPrompt={handleSendPrompt}
                 onStop={handleStopAgents}

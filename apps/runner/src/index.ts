@@ -49,8 +49,16 @@ function getFreePort(): Promise<number> {
 }
 
 function checkAuth(req: Request, res: Response): boolean {
-  if (!RUNNER_SECRET || RUNNER_SECRET === "change-this-runner-secret") return true;
-  if (req.header("x-runner-secret") !== RUNNER_SECRET) {
+  const isProd = process.env.NODE_ENV === "production" || process.env.APP_ENV === "production";
+  if (!RUNNER_SECRET || RUNNER_SECRET === "change-this-runner-secret") {
+    if (isProd) {
+      res.status(503).json({ error: "RUNNER_SECRET must be configured in production" });
+      return false;
+    }
+    return true;
+  }
+  const provided = req.header("x-runner-secret") || "";
+  if (provided.length !== RUNNER_SECRET.length || provided !== RUNNER_SECRET) {
     res.status(401).json({ error: "Unauthorized runner request" });
     return false;
   }

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,10 +13,10 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.mongo import doc_store
 from app.core.security import get_current_user
-from app.models.sql_models import AgentRun, Project, User
+from app.models.sql_models import AgentRun, AuditLog, Project, User
 from app.sandbox.factory import get_sandbox_provider
-from app.schemas.api_schemas import AgentRunResponse, ProjectCreate, ProjectResponse, ProjectUpdate
-from app.services import file_service, git_service
+from app.schemas.api_schemas import AgentRunResponse, MemoryUpsertRequest, ProjectCreate, ProjectResponse, ProjectUpdate
+from app.services import file_service, git_service, memory_service
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -189,3 +189,71 @@ async def get_logs(
 ):
     await get_owned_project(db, project_id, user.id)
     return await doc_store.list_by_project("agent_logs", project_id, limit=limit, run_id=run_id)
+
+
+@router.get("/{project_id}/memory")
+async def get_project_memory(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_owned_project(db, project_id, user.id)
+    items = await memory_service.list_memory(db, project_id, limit=80)
+    return {
+        "memory": [
+            {
+                "id": m.id,
+                "category": m.category,
+                "key": m.key,
+                "value": m.value,
+                "updated_at": m.updated_at.isoformat(),
+            }
+            for m in items
+        ]
+    }
+
+
+@router.put("/{project_id}/memory")
+async def put_project_memory(
+    project_id: str,
+    payload: MemoryUpsertRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_owned_project(db, project_id, user.id)
+    row = await memory_service.upsert_memory(db, project_id, payload.category, payload.key, payload.value)
+    return {"id": row.id, "category": row.category, "key": row.key, "value": row.value}
+
+
+@router.get("/{project_id}/screenshots/{kind}")
+async def get_screenshot(
+    project_id: str,
+    kind: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if kind not in ("desktop", "mobile"):
+        raise HTTPException(status_code=400, detail="Screenshot kind must be 'desktop' or 'mobile'")
+    project = await get_owned_project(db, project_id, user.id)
+    img = Path(project.workspace_path) / ".nirmaan" / "screenshots" / f"{kind}.png"
+    if not img.exists():
+        raise HTTPException(status_code=404, detail="Screenshot not captured yet")
+    return FileResponse(img, media_type="image/png")
+
+
+@router.get("/{project_id}/audit")
+async def get_project_audit(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_owned_project(db, project_id, user.id)
+    res = await db.execute(
+        select(AuditLog).where(AuditLog.project_id == project_id).order_by(desc(AuditLog.created_at)).limit(50)
+    )
+    return {
+        "events": [
+            {"id": a.id, "action": a.action, "details": a.details, "created_at": a.created_at.isoformat()}
+            for a in res.scalars().all()
+        ]
+    }

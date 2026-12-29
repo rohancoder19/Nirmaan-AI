@@ -10,6 +10,7 @@ import {
   FilePlus,
   Folder,
   FolderOpen,
+  FolderPlus,
   RefreshCw,
   Search,
   Trash2,
@@ -21,8 +22,10 @@ interface FileExplorerProps {
   tree: FileNode[];
   activePath: string | null;
   dirtyPaths: Set<string>;
+  gitStatuses?: Record<string, string>;
   onSelectFile: (path: string) => void;
   onCreateFile: (path: string) => Promise<void>;
+  onCreateFolder?: (path: string) => Promise<void>;
   onDeleteFile: (path: string) => Promise<void>;
   onRefresh: () => void;
 }
@@ -39,26 +42,32 @@ export function FileExplorer({
   tree,
   activePath,
   dirtyPaths,
+  gitStatuses = {},
   onSelectFile,
   onCreateFile,
+  onCreateFolder,
   onDeleteFile,
   onRefresh,
 }: FileExplorerProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [creatingMode, setCreatingMode] = useState<"file" | "folder" | null>(null);
   const [newPath, setNewPath] = useState("");
 
   function toggle(path: string) {
     setExpanded((e) => ({ ...e, [path]: e[path] === undefined ? false : !e[path] }));
   }
 
-  async function submitNewFile(e: React.FormEvent) {
+  async function submitNew(e: React.FormEvent) {
     e.preventDefault();
     if (!newPath.trim()) return;
-    await onCreateFile(newPath.trim());
+    if (creatingMode === "folder" && onCreateFolder) {
+      await onCreateFolder(newPath.trim());
+    } else {
+      await onCreateFile(newPath.trim());
+    }
     setNewPath("");
-    setCreating(false);
+    setCreatingMode(null);
   }
 
   function renderNode(node: FileNode, depth: number) {
@@ -69,6 +78,7 @@ export function FileExplorer({
     const isOpen = expanded[node.path] !== false;
     const isActive = activePath === node.path;
     const isDirty = dirtyPaths.has(node.path);
+    const gitCode = gitStatuses[node.path];
 
     if (isDir) {
       return (
@@ -113,6 +123,9 @@ export function FileExplorer({
           <FileIcon name={node.name} />
           <span className="truncate">{node.name}</span>
           {isDirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0 ml-1" />}
+          {gitCode && (
+            <span className="ml-auto mr-1 text-[9px] font-mono text-amber-400 shrink-0">{gitCode}</span>
+          )}
         </button>
         <button
           type="button"
@@ -136,11 +149,19 @@ export function FileExplorer({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setCreating((v) => !v)}
+            onClick={() => setCreatingMode((v) => (v === "file" ? null : "file"))}
             title="New file"
             className="p-1 rounded text-zinc-400 hover:bg-zinc-800 hover:text-white cursor-pointer"
           >
             <FilePlus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreatingMode((v) => (v === "folder" ? null : "folder"))}
+            title="New folder"
+            className="p-1 rounded text-zinc-400 hover:bg-zinc-800 hover:text-white cursor-pointer"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -163,13 +184,13 @@ export function FileExplorer({
             className="w-full h-7 rounded bg-zinc-950 border border-zinc-800 pl-7 pr-2 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500/60"
           />
         </div>
-        {creating && (
-          <form onSubmit={submitNewFile} className="flex gap-1">
+        {creatingMode && (
+          <form onSubmit={submitNew} className="flex gap-1">
             <input
               autoFocus
               value={newPath}
               onChange={(e) => setNewPath(e.target.value)}
-              placeholder="src/App.tsx"
+              placeholder={creatingMode === "folder" ? "src/components" : "src/App.tsx"}
               className="flex-1 h-7 rounded bg-zinc-950 border border-indigo-500/50 px-2 text-[11px] text-zinc-100 focus:outline-none"
             />
             <button type="submit" className="px-2 rounded bg-indigo-600 text-[11px] text-white cursor-pointer">

@@ -172,3 +172,87 @@ async def push_to_github(
     if code != 0:
         raise RuntimeError(f"Git push failed: {sanitized_err or sanitized_out}")
     return {"pushed": True, "remote_url": target_remote, "branch": branch, "output": (sanitized_out or sanitized_err).strip()}
+
+
+async def list_branches(workspace: Path) -> dict[str, Any]:
+    if not (workspace / ".git").exists():
+        return {"current": "main", "branches": []}
+    _, current_out, _ = await asyncio.to_thread(_run_git, workspace, ["rev-parse", "--abbrev-ref", "HEAD"])
+    _, out, _ = await asyncio.to_thread(_run_git, workspace, ["branch", "--format=%(refname:short)"])
+    branches = [b.strip() for b in out.splitlines() if b.strip()]
+    return {"current": current_out.strip() or "main", "branches": branches}
+
+
+async def create_or_checkout_branch(workspace: Path, name: str, checkout: bool = True) -> dict[str, Any]:
+    await init_repo(workspace)
+    clean = name.strip().replace(" ", "-")
+    if checkout:
+        code, out, err = await asyncio.to_thread(_run_git, workspace, ["checkout", "-B", clean])
+    else:
+        code, out, err = await asyncio.to_thread(_run_git, workspace, ["branch", clean])
+    return {"ok": code == 0, "branch": clean, "output": (out or err).strip()}
+
+
+async def get_file_history(workspace: Path, rel_path: str, limit: int = 15) -> list[dict[str, str]]:
+    if not (workspace / ".git").exists():
+        return []
+    code, out, _ = await asyncio.to_thread(
+        _run_git,
+        workspace,
+        ["log", f"-n{limit}", "--pretty=format:%H%x1f%h%x1f%an%x1f%ad%x1f%s", "--date=iso-strict", "--", rel_path],
+    )
+    if code != 0 or not out.strip():
+        return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) == 5:
+            rows.append({"sha": parts[0], "short_sha": parts[1], "author": parts[2], "date": parts[3], "message": parts[4]})
+    return rows
+
+
+async def clone_into_workspace(workspace: Path, repo_url: str, token: str = "") -> dict[str, Any]:
+    import shutil
+    if not repo_url.startswith(("https://", "http://")):
+        raise ValueError("Only HTTPS repository URLs are allowed.")
+    authed = repo_url
+    if token and repo_url.startswith("https://") and "@" not in repo_url:
+        authed = repo_url.replace("https://", f"https://x-access-token:{token}@", 1)
+    if workspace.exists():
+        for child in workspace.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+    workspace.mkdir(parents=True, exist_ok=True)
+    code, out, err = await asyncio.to_thread(_run_git, workspace, ["clone", authed, "."], 90)
+    sanitized = (err or out).replace(token, "***") if token else (err or out)
+    if code != 0:
+        raise RuntimeError(f"Clone failed: {sanitized}")
+    return {"cloned": True, "repo_url": repo_url, "output": sanitized.strip()}
+
+
+async def create_github_pr(
+    token: str,
+    repo_full_name: str,
+    title: str,
+    body: str,
+    head: str,
+    base: str = "main",
+) -> dict[str, Any]:
+    if not token:
+        raise ValueError("GitHub token not configured. Add it in Settings -> API Keys.")
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.post(
+            f"https://api.github.com/repos/{repo_full_name}/pulls",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            json={"title": title, "body": body, "head": head, "base": base},
+        )
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"GitHub PR error ({resp.status_code}): {resp.text[:400]}")
+        data = resp.json()
+        return {"number": data.get("number"), "html_url": data.get("html_url"), "state": data.get("state")}

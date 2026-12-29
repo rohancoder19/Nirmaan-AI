@@ -68,14 +68,60 @@ class AgentRun(Base):
     model: Mapped[str] = mapped_column(String(120), default="openai/gpt-4o-mini")
     status: Mapped[str] = mapped_column(String(32), default="queued")  # queued|running|completed|failed|stopped
     current_agent: Mapped[Optional[str]] = mapped_column(String(48), nullable=True)
+    selected_agents_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    checkpoint_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     iteration: Mapped[int] = mapped_column(Integer, default=0)
     debug_retries: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    token_budget: Mapped[int] = mapped_column(Integer, default=200000)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     project: Mapped["Project"] = relationship("Project", back_populates="runs")
+
+
+class ProjectMemory(Base):
+    """Long-term structured project memory persisted across sessions and follow-up prompts."""
+    __tablename__ = "project_memory"
+    __table_args__ = (UniqueConstraint("project_id", "category", "key", name="uq_proj_mem_key"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    category: Mapped[str] = mapped_column(String(48), index=True)  # requirement|architecture|stack|file_index|bug|preference|modification
+    key: Mapped[str] = mapped_column(String(120), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ApprovalRequest(Base):
+    """Human-in-the-loop approval gate for sensitive autonomous operations."""
+    __tablename__ = "approval_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    agent: Mapped[str] = mapped_column(String(48), default="orchestrator")
+    action_type: Mapped[str] = mapped_column(String(48), nullable=False)  # shell|delete|github_push|deploy
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    details: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)  # pending|approved|rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditLog(Base):
+    """Security & activity audit trail."""
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(80), index=True)
+    details: Mapped[str] = mapped_column(Text, default="")
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ApiKey(Base):

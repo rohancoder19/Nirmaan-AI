@@ -1,22 +1,21 @@
+import json
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
 
 from langgraph.graph import END, StateGraph
 from sqlalchemy import select
 
 from app.agents.nodes import (
-    backend_node,
-    database_node,
     debugging_node,
     deployment_node,
-    frontend_node,
-    planner_node,
+    engineering_stage_node,
+    orchestrator_node,
+    planning_stage_node,
+    quality_stage_node,
+    route_after_orchestrator,
     route_after_testing,
-    route_from_start,
     testing_node,
-    ui_ux_node,
 )
 from app.agents.state import AgentState
 from app.core.config import get_settings
@@ -25,45 +24,46 @@ from app.core.events import emit_project_event
 from app.core.mongo import doc_store
 from app.core.redis_client import event_broker
 from app.llm.provider import pick_available_model, resolve_user_secrets
+from app.services import memory_service
 
 logger = logging.getLogger(__name__)
 
 
 def build_agent_graph():
     graph = StateGraph(AgentState)
-    graph.add_node("planner", planner_node)
-    graph.add_node("ui_ux", ui_ux_node)
-    graph.add_node("database", database_node)
-    graph.add_node("backend", backend_node)
-    graph.add_node("frontend", frontend_node)
+    graph.add_node("orchestrator", orchestrator_node)
+    graph.add_node("planning_stage", planning_stage_node)
+    graph.add_node("engineering_stage", engineering_stage_node)
     graph.add_node("testing", testing_node)
     graph.add_node("debugging", debugging_node)
+    graph.add_node("quality_stage", quality_stage_node)
     graph.add_node("deployment", deployment_node)
 
-    graph.set_conditional_entry_point(
-        route_from_start,
+    graph.set_entry_point("orchestrator")
+    graph.add_conditional_edges(
+        "orchestrator",
+        route_after_orchestrator,
         {
-            "planner": "planner",
+            "planning_stage": "planning_stage",
             "debugging": "debugging",
             "testing": "testing",
-            "deployment": "deployment",
+            "quality_stage": "quality_stage",
+            "end": END,
         },
     )
-    graph.add_edge("planner", "ui_ux")
-    graph.add_edge("ui_ux", "database")
-    graph.add_edge("database", "backend")
-    graph.add_edge("backend", "frontend")
-    graph.add_edge("frontend", "testing")
+    graph.add_edge("planning_stage", "engineering_stage")
+    graph.add_edge("engineering_stage", "testing")
     graph.add_conditional_edges(
         "testing",
         route_after_testing,
         {
             "debugging": "debugging",
-            "deployment": "deployment",
+            "quality_stage": "quality_stage",
             "end": END,
         },
     )
     graph.add_edge("debugging", "testing")
+    graph.add_edge("quality_stage", "deployment")
     graph.add_edge("deployment", END)
     return graph.compile()
 
@@ -83,6 +83,7 @@ async def execute_autonomous_run(
     auto_preview: bool = True,
     error_context: str = "",
     max_debug_retries: Optional[int] = None,
+    token_budget: Optional[int] = None,
 ) -> None:
     from app.models.sql_models import AgentRun, Project
 
@@ -101,7 +102,6 @@ async def execute_autonomous_run(
         requested_model = model or project.default_model or settings.default_model
         selected_model, has_key = pick_available_model(requested_model, secrets)
 
-        # Save user message to Mongo/JSONL chat log
         await doc_store.append(
             "chat_messages",
             project_id,
@@ -111,37 +111,27 @@ async def execute_autonomous_run(
         if not has_key:
             msg = (
                 f"No AI provider API key is configured for `{requested_model}`. "
-                "Open **Settings → API Keys** to add your OpenAI, Google Gemini, or Anthropic API key "
-                "(or configure a local Ollama model like `ollama/qwen2.5-coder:14b`)."
+                "Open **Settings → API Keys** to add your OpenAI, Google Gemini, or Anthropic API key."
             )
             run.status = "failed"
             run.error_message = msg
             run.finished_at = datetime.now(timezone.utc)
             project.status = "error"
             await db.commit()
-            await doc_store.append(
-                "chat_messages",
-                project_id,
-                {"run_id": run_id, "role": "assistant", "agent": "system", "content": msg},
-            )
-            await emit_project_event(
-                project_id,
-                "run_failed",
-                {"status": "failed", "error": msg, "message": msg},
-                run_id=run_id,
-                level="error",
-            )
+            await emit_project_event(project_id, "run_failed", {"status": "failed", "error": msg, "message": msg}, run_id=run_id, level="error")
             return
 
+        budget = token_budget or run.token_budget or settings.default_token_budget
         run.status = "running"
         run.model = selected_model
+        run.token_budget = budget
         project.status = "building"
         await db.commit()
 
         await emit_project_event(
             project_id,
             "run_started",
-            {"run_id": run_id, "mode": mode, "model": selected_model, "message": f"Autonomous {mode} run started ({selected_model})"},
+            {"run_id": run_id, "mode": mode, "model": selected_model, "token_budget": budget, "message": f"Master Orchestrator started ({mode}, {selected_model})"},
             run_id=run_id,
         )
 
@@ -161,6 +151,8 @@ async def execute_autonomous_run(
             "iteration": 0,
             "debug_retries": 0,
             "max_debug_retries": max_debug_retries if max_debug_retries is not None else settings.max_debug_retries,
+            "tokens_used": 0,
+            "token_budget": budget,
             "cancelled": False,
             "agent_history": [],
         }
@@ -169,10 +161,20 @@ async def execute_autonomous_run(
             final_state = await compiled_graph.ainvoke(initial_state)
             cancelled = bool(final_state.get("cancelled")) or await event_broker.is_cancelled(run_id)
             summary = final_state.get("final_summary") or final_state.get("frontend_summary") or final_state.get("debug_summary") or "Run finished."
+            selected_agents = final_state.get("selected_agents") or []
 
             run.status = "stopped" if cancelled else "completed"
             run.iteration = int(final_state.get("iteration", 0))
             run.debug_retries = int(final_state.get("debug_retries", 0))
+            run.tokens_used = int(final_state.get("tokens_used", 0))
+            run.selected_agents_json = json.dumps(selected_agents)
+            run.checkpoint_json = json.dumps(
+                {
+                    "selected_agents": selected_agents,
+                    "test_passed": final_state.get("test_passed"),
+                    "error_context": (final_state.get("error_context") or "")[:2000],
+                }
+            )
             run.summary = summary
             run.finished_at = datetime.now(timezone.utc)
 
@@ -186,10 +188,19 @@ async def execute_autonomous_run(
             project.status = "idle" if cancelled else ("ready" if final_state.get("test_passed", True) else "error")
             await db.commit()
 
+            await memory_service.upsert_memory(db, project_id, "modification", f"run_{run_id[:8]}", summary[:800])
+            await memory_service.record_audit(
+                db,
+                action="agent_run_completed" if not cancelled else "agent_run_stopped",
+                user_id=user_id,
+                project_id=project_id,
+                details=f"mode={mode} agents={selected_agents} tokens={run.tokens_used}",
+            )
+
             await doc_store.append(
                 "chat_messages",
                 project_id,
-                {"run_id": run_id, "role": "assistant", "agent": "deployment", "content": summary},
+                {"run_id": run_id, "role": "assistant", "agent": "orchestrator", "content": summary},
             )
             await emit_project_event(
                 project_id,
@@ -197,9 +208,12 @@ async def execute_autonomous_run(
                 {
                     "status": run.status,
                     "summary": summary,
+                    "selected_agents": selected_agents,
+                    "tokens_used": run.tokens_used,
+                    "token_budget": run.token_budget,
                     "test_passed": final_state.get("test_passed"),
                     "preview_url": final_state.get("preview_url"),
-                    "message": f"Run {run.status}",
+                    "message": f"Run {run.status} ({run.tokens_used} tokens)",
                 },
                 run_id=run_id,
             )
@@ -211,6 +225,7 @@ async def execute_autonomous_run(
             run.finished_at = datetime.now(timezone.utc)
             project.status = "error"
             await db.commit()
+            await memory_service.record_audit(db, action="agent_run_failed", user_id=user_id, project_id=project_id, details=err[:500])
 
             await doc_store.append(
                 "chat_messages",

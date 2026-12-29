@@ -1,12 +1,66 @@
 import json
-from pathlib import Path
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 
+from app.core.database import AsyncSessionLocal
 from app.core.events import emit_project_event
 from app.core.redis_client import event_broker
 from app.llm.provider import call_llm
 from app.mcp.builtin_tools import mcp_registry
 from app.mcp.registry import ToolContext
+from app.sandbox.base import requires_human_approval
+
+
+async def _wait_for_approval(ctx: ToolContext, command: str, reason: str) -> bool:
+    """Persists an ApprovalRequest, emits a real-time WS card, and waits briefly for decision."""
+    import asyncio
+    from sqlalchemy import select
+    from app.models.sql_models import ApprovalRequest
+
+    approval_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as db:
+        req = ApprovalRequest(
+            id=approval_id,
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            agent=ctx.agent_name or "agent",
+            action_type="shell",
+            title=f"Approve sensitive command: {command[:80]}",
+            details=f"{reason}\n\nCommand:\n{command}",
+            status="pending",
+        )
+        db.add(req)
+        await db.commit()
+
+    await emit_project_event(
+        ctx.project_id,
+        "approval_required",
+        {
+            "approval_id": approval_id,
+            "agent": ctx.agent_name,
+            "action_type": "shell",
+            "title": f"Approve sensitive command",
+            "details": f"{reason}\nCommand: {command}",
+            "message": f"Waiting for human approval: {command[:100]}",
+        },
+        run_id=ctx.run_id,
+        agent=ctx.agent_name,
+        level="warning",
+        persist=True,
+    )
+
+    # Poll up to 120s for human decision or cancellation
+    for _ in range(120):
+        if ctx.run_id and await event_broker.is_cancelled(ctx.run_id):
+            return False
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(ApprovalRequest).where(ApprovalRequest.id == approval_id))
+            row = res.scalar_one_or_none()
+            if row and row.status != "pending":
+                return row.status == "approved"
+        await asyncio.sleep(1.0)
+    return False
 
 
 async def run_agent_with_tools(
@@ -20,8 +74,9 @@ async def run_agent_with_tools(
     allowed_tools: list[str],
     max_steps: int = 8,
     temperature: float = 0.2,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Executes a ReAct tool-calling loop for a single specialized agent using MCP tools."""
+    token_budget_remaining: int = 200_000,
+) -> tuple[str, list[dict[str, Any]], int]:
+    """Executes a ReAct tool-calling loop with token accounting and human approval gates."""
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_task},
@@ -29,10 +84,14 @@ async def run_agent_with_tools(
     tools = mcp_registry.list_openai_tools(allowed_tools)
     tool_trace: list[dict[str, Any]] = []
     final_text = ""
+    tokens_spent = 0
 
     for step in range(max_steps):
         if ctx.run_id and await event_broker.is_cancelled(ctx.run_id):
             final_text = final_text or "Run stopped by user."
+            break
+        if tokens_spent >= token_budget_remaining:
+            final_text = (final_text + "\n\n[Token budget limit reached for this agent step.]").strip()
             break
 
         resp = await call_llm(
@@ -43,13 +102,20 @@ async def run_agent_with_tools(
             temperature=temperature,
             max_tokens=4096,
         )
+        tokens_spent += int(resp.usage.get("total_tokens", 0))
 
         if resp.content:
             final_text = resp.content
             await emit_project_event(
                 ctx.project_id,
                 "agent_thought",
-                {"content": resp.content, "step": step + 1, "model": resp.model, "message": resp.content[:240]},
+                {
+                    "content": resp.content,
+                    "step": step + 1,
+                    "model": resp.model,
+                    "tokens_used": tokens_spent,
+                    "message": resp.content[:240],
+                },
                 run_id=ctx.run_id,
                 agent=agent_name,
                 persist=False,
@@ -65,6 +131,19 @@ async def run_agent_with_tools(
                 break
 
             mcp_tool_name = tc.name.replace("__", ".")
+
+            # Human-in-the-loop approval check for sensitive shell operations
+            if mcp_tool_name == "shell.exec":
+                cmd_str = str(tc.arguments.get("command", ""))
+                needs_ok, reason = requires_human_approval(cmd_str)
+                if needs_ok:
+                    approved = await _wait_for_approval(ctx, cmd_str, reason)
+                    if not approved:
+                        outcome = {"ok": False, "error": f"Command rejected or timed out awaiting human approval ({reason})."}
+                        tool_trace.append({"tool": mcp_tool_name, "ok": False, "error": outcome["error"]})
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": json.dumps(outcome)})
+                        continue
+
             await emit_project_event(
                 ctx.project_id,
                 "tool_call",
@@ -116,7 +195,7 @@ async def run_agent_with_tools(
                 }
             )
 
-    return final_text, tool_trace
+    return final_text, tool_trace, tokens_spent
 
 
 def _summarize_args(args: dict[str, Any]) -> dict[str, Any]:

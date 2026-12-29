@@ -53,9 +53,13 @@ class Settings(BaseSettings):
     model_deployment: Optional[str] = None
 
     # Autonomous loop limits
-    max_agent_iterations: int = 18
+    max_agent_iterations: int = 24
     max_debug_retries: int = 3
+    default_token_budget: int = 200_000
     command_timeout_seconds: int = 120
+    require_ws_auth: bool = True
+    rate_limit_per_minute: int = 180
+    auth_rate_limit_per_minute: int = 30
 
     # Sandbox
     sandbox_provider: str = "local"
@@ -94,6 +98,11 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     s = Settings()
+    if s.app_env.lower() == "production":
+        if "change-in-production" in s.secret_key or len(s.secret_key) < 32:
+            raise RuntimeError("SECRET_KEY must be set to a strong >=32 char random secret in production.")
+        if s.runner_secret in ("", "change-this-runner-secret"):
+            raise RuntimeError("RUNNER_SECRET must be set to a strong random secret in production.")
     s.workspaces_path
     s.data_path
     return s
