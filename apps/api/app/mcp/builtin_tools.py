@@ -4,7 +4,19 @@ from app.core.events import emit_project_event
 from app.mcp.registry import MCPTool, ToolContext, mcp_registry
 from app.sandbox.base import resolve_safe_path
 from app.sandbox.factory import get_sandbox_provider
-from app.services import deploy_service, file_service, git_service, memory_service, test_service
+from app.services import completeness_checker, deploy_service, file_service, git_service, memory_service, test_service
+
+
+async def _check_completeness(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    import json
+    spec = None
+    spec_file = ctx.workspace / "docs" / "PROJECT_SPEC.json"
+    if spec_file.exists():
+        try:
+            spec = json.loads(spec_file.read_text(encoding="utf-8"))
+        except Exception:
+            spec = None
+    return completeness_checker.check_project_completeness(ctx.workspace, spec)
 
 
 async def _fs_mkdir(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -320,6 +332,12 @@ def register_builtin_tools() -> None:
             description="Stop the running preview dev server for the project.",
             input_schema={"type": "object", "properties": {}},
             handler=_sandbox_stop_server,
+        ),
+        MCPTool(
+            name="project.check_completeness",
+            description="Inspect actual workspace files against docs/PROJECT_SPEC.json for missing files, broken imports, empty files, placeholder stubs, and frontend/backend API route mismatches.",
+            input_schema={"type": "object", "properties": {}},
+            handler=_check_completeness,
         ),
         MCPTool(
             name="test.playwright",

@@ -1,8 +1,42 @@
+"""Real filesystem, static completeness, build, API CRUD, and Playwright E2E test runner."""
+
 import json
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from app.sandbox.factory import get_sandbox_provider
+from app.services.completeness_checker import check_project_completeness
+
+
+async def run_api_smoke_checks(base_url: str, project_spec: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Probes live backend API endpoints (GET /api/health + safe GET endpoints from spec)."""
+    results: list[dict[str, Any]] = []
+    errors: list[str] = []
+    contracts = (project_spec or {}).get("api_contracts") or []
+    get_paths = ["/api/health"]
+    for c in contracts:
+        if isinstance(c, dict) and str(c.get("method", "")).upper() == "GET":
+            p = str(c.get("path", ""))
+            if p and ":" not in p and "{" not in p and p not in get_paths:
+                get_paths.append(p)
+
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        for path in get_paths[:6]:
+            url = f"{base_url.rstrip('/')}{path}"
+            try:
+                resp = await client.get(url)
+                ok = 200 <= resp.status_code < 400
+                results.append({"endpoint": path, "status": resp.status_code, "passed": ok})
+                if not ok and path != "/api/health":
+                    errors.append(f"API GET {path} returned HTTP {resp.status_code}")
+            except Exception as exc:
+                results.append({"endpoint": path, "status": 0, "passed": False, "error": str(exc)[:180]})
+                if path == "/api/health":
+                    errors.append(f"Backend health endpoint unreachable ({url}): {exc}")
+
+    return {"passed": len(errors) == 0, "endpoints": results, "errors": errors}
 
 
 async def run_automated_checks(
@@ -10,49 +44,60 @@ async def run_automated_checks(
     workspace: Path,
     preview_url: str | None = None,
     sandbox_provider: str = "local",
+    project_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Runs stack-appropriate verification: build/syntax, pytest, and deep Playwright E2E."""
+    """Runs real completeness, build, syntax, pytest, API smoke, and Playwright E2E checks."""
     provider = get_sandbox_provider(sandbox_provider)
     checks: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    # 1. Node/JS/TS project build check
-    pkg_json = workspace / "package.json"
-    if pkg_json.exists():
+    # 1. Real filesystem & static completeness check against project_spec file_manifest
+    completeness = check_project_completeness(workspace, project_spec)
+    checks.append({
+        "name": "file completeness & static analysis",
+        "passed": bool(completeness["passed"]),
+        "exit_code": 0 if completeness["passed"] else 1,
+        "output": completeness["error_summary"] or f"Verified {completeness['total_files']} files: zero stubs, zero broken imports.",
+    })
+    if not completeness["passed"]:
+        errors.append("File completeness defects:\n" + completeness["error_summary"])
+
+    # 2. Node/JS/TS build checks (supports root AND frontend/backend monorepos)
+    pkg_locations = [workspace / "package.json", workspace / "frontend" / "package.json", workspace / "client" / "package.json", workspace / "backend" / "package.json", workspace / "server" / "package.json"]
+    for pkg_json in pkg_locations:
+        if not pkg_json.exists():
+            continue
+        rel_dir = pkg_json.parent.relative_to(workspace).as_posix()
+        prefix_cmd = "" if rel_dir == "." else f"npm --prefix {rel_dir} "
+        npm_bin = prefix_cmd if prefix_cmd else "npm "
+        label_suffix = "" if rel_dir == "." else f" ({rel_dir})"
         try:
             data = json.loads(pkg_json.read_text(encoding="utf-8"))
             scripts = data.get("scripts", {})
-            if "build" in scripts:
-                res = await provider.exec_command(
-                    project_id,
-                    workspace,
-                    "npm run build",
-                    timeout=120,
-                )
-                ok = res.exit_code == 0
-                checks.append({
-                    "name": "npm run build",
-                    "passed": ok,
-                    "exit_code": res.exit_code,
-                    "output": (res.stdout + "\n" + res.stderr)[-2500:],
-                })
-                if not ok:
-                    errors.append(f"Build failed:\n{(res.stderr or res.stdout)[-2000:]}")
-            elif "test" in scripts:
-                res = await provider.exec_command(project_id, workspace, "npm test -- --watchAll=false", timeout=90)
-                ok = res.exit_code == 0
-                checks.append({
-                    "name": "npm test",
-                    "passed": ok,
-                    "exit_code": res.exit_code,
-                    "output": (res.stdout + "\n" + res.stderr)[-2500:],
-                })
-                if not ok:
-                    errors.append(f"Tests failed:\n{(res.stderr or res.stdout)[-2000:]}")
-        except Exception as exc:
-            errors.append(f"package.json validation error: {exc}")
+            # Ensure deps installed before building
+            if not (pkg_json.parent / "node_modules").exists() and (data.get("dependencies") or data.get("devDependencies")):
+                inst_cmd = f"{npm_bin}install --no-audit --no-fund --legacy-peer-deps"
+                res_inst = await provider.exec_command(project_id, workspace, inst_cmd, timeout=180)
+                if res_inst.exit_code != 0:
+                    checks.append({"name": f"npm install{label_suffix}", "passed": False, "exit_code": res_inst.exit_code, "output": (res_inst.stderr or res_inst.stdout)[-2000:]})
+                    errors.append(f"npm install failed{label_suffix}:\n{(res_inst.stderr or res_inst.stdout)[-1500:]}")
+                    continue
 
-    # 2. Python syntax & pytest check
+            if "build" in scripts:
+                res = await provider.exec_command(project_id, workspace, f"{npm_bin}run build", timeout=120)
+                ok = res.exit_code == 0
+                checks.append({
+                    "name": f"npm run build{label_suffix}",
+                    "passed": ok,
+                    "exit_code": res.exit_code,
+                    "output": (res.stdout + "\n" + res.stderr)[-2500:],
+                })
+                if not ok:
+                    errors.append(f"Build failed{label_suffix}:\n{(res.stderr or res.stdout)[-2000:]}")
+        except Exception as exc:
+            errors.append(f"package.json validation error{label_suffix}: {exc}")
+
+    # 3. Python syntax & pytest check
     py_files = [p for p in workspace.rglob("*.py") if ".venv" not in p.parts and "node_modules" not in p.parts]
     if py_files:
         res = await provider.exec_command(project_id, workspace, "python -m compileall -q .", timeout=60)
@@ -79,49 +124,32 @@ async def run_automated_checks(
             if not ok:
                 errors.append(f"Pytest failed:\n{(res.stderr or res.stdout)[-2500:]}")
 
-    # 3. Deep Playwright check against running preview URL
+    # 4. Live API smoke checks when preview URL is running and spec has api_contracts
+    api_checks_passed = True
+    if preview_url and (project_spec or {}).get("api_contracts"):
+        api_res = await run_api_smoke_checks(preview_url, project_spec)
+        api_checks_passed = bool(api_res["passed"])
+        checks.append({
+            "name": "api endpoint smoke check",
+            "passed": api_checks_passed,
+            "exit_code": 0 if api_checks_passed else 1,
+            "output": json.dumps(api_res["endpoints"], indent=2),
+        })
+        if not api_checks_passed:
+            errors.extend(api_res["errors"])
+
+    # 5. Deep Playwright check against running preview URL
     if preview_url:
         pw_res = await run_playwright_deep_check(project_id, workspace, preview_url, sandbox_provider)
         checks.append(pw_res)
         if not pw_res["passed"]:
             errors.append(f"Playwright deep check failed:\n{pw_res['output']}")
 
-    # 4. Always validate static HTML completeness, stubs, styling, and local asset references
-    if not pkg_json.exists() and (workspace / "index.html").exists():
-        import re
-        html = (workspace / "index.html").read_text(encoding="utf-8", errors="replace")
-        html_lower = html.lower()
-        issues: list[str] = []
-        if "<html" not in html_lower and "<!doctype" not in html_lower:
-            issues.append("index.html is missing <!DOCTYPE html> or <html> tag.")
-        stub_patterns = [
-            (r"<!--[^>]*will be here[^>]*-->", "Placeholder comment found (e.g. '<!-- ... will be here -->'). Write the complete HTML markup."),
-            (r"\[your name\]", "Placeholder '[Your Name]' found. Replace with realistic content."),
-            (r"<!--[^>]*todo[^>]*-->", "TODO stub comment found in index.html. Replace with complete working HTML."),
-        ]
-        for pat, msg in stub_patterns:
-            if re.search(pat, html, flags=re.IGNORECASE):
-                issues.append(msg)
-        if len(html.strip()) < 900:
-            issues.append(f"index.html is too minimal ({len(html.strip())} chars). Build complete, responsive, richly styled sections.")
-        if "cdn.tailwindcss.com" in html_lower and not re.search(r"<body[^>]+class\s*=", html, flags=re.IGNORECASE):
-            issues.append("<body> has no Tailwind classes. Style the body background, font, and text color completely.")
-        for asset in re.findall(r'(?:src|href)=["\'](?!https?://|//|#|data:|mailto:)([^"\'?#]+)["\']', html, flags=re.IGNORECASE):
-            clean = asset.lstrip("/")
-            if clean and not (workspace / clean).exists():
-                issues.append(f"Referenced local file '{clean}' is missing from workspace.")
-        ok = len(issues) == 0
-        checks.append({
-            "name": "static html completeness check",
-            "passed": ok,
-            "exit_code": 0 if ok else 1,
-            "output": "Complete HTML structure, styling, and local assets verified." if ok else "\n".join(issues),
-        })
-        if not ok:
-            errors.extend(issues)
-
+    critical_failed = any((not c["passed"]) and (not c.get("skipped")) for c in checks)
     return {
-        "passed": len(errors) == 0,
+        "passed": len(errors) == 0 and not critical_failed,
+        "completeness": completeness,
+        "api_checks_passed": api_checks_passed,
         "checks": checks,
         "errors": errors,
         "error_summary": "\n\n".join(errors),
@@ -135,7 +163,7 @@ async def run_playwright_deep_check(
     sandbox_provider: str = "local",
 ) -> dict[str, Any]:
     """Deep Playwright verification: console/page errors, failed network requests,
-    desktop & mobile horizontal overflow check, interactive link count, and screenshots."""
+    desktop & mobile horizontal overflow check, interactive elements count, and screenshots."""
     screenshots_dir = workspace / ".nirmaan" / "screenshots"
     screenshots_dir.mkdir(parents=True, exist_ok=True)
     desktop_shot = (screenshots_dir / "desktop.png").as_posix()
@@ -179,7 +207,6 @@ with sync_playwright() as p:
     except Exception:
         pass
 
-    # Mobile responsive check
     page.set_viewport_size({{"width": 390, "height": 844}})
     page.wait_for_timeout(300)
     mobile_overflow = page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth + 2")

@@ -11,6 +11,7 @@ from app.core.security import encrypt_secret, get_current_user, mask_secret
 from app.llm.provider import MODEL_CATALOG
 from app.models.sql_models import ApiKey, McpServer, User
 from app.schemas.api_schemas import ApiKeyUpsertRequest, McpServerCreate
+from app.services import blueprints
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -36,6 +37,11 @@ async def get_models():
             "event_broker": event_broker.backend_name,
         },
     }
+
+
+@router.get("/blueprints")
+async def get_blueprints():
+    return {"blueprints": blueprints.list_blueprints()}
 
 
 @router.get("/keys")

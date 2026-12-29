@@ -243,7 +243,11 @@ export function IdeWorkspace({ projectId }: { projectId: string }) {
         refreshTree();
         refreshMessages();
         refreshPreview();
-        setProject((p) => (p ? { ...p, status: evt.type === "run_failed" ? "error" : "ready" } : p));
+        const nextStatus =
+          evt.type === "run_failed"
+            ? "failed"
+            : String(data.status || "partially_completed");
+        setProject((p) => (p ? { ...p, status: nextStatus } : p));
       }
     });
 

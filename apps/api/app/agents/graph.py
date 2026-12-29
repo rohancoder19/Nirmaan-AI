@@ -162,8 +162,27 @@ async def execute_autonomous_run(
             cancelled = bool(final_state.get("cancelled")) or await event_broker.is_cancelled(run_id)
             summary = final_state.get("final_summary") or final_state.get("frontend_summary") or final_state.get("debug_summary") or "Run finished."
             selected_agents = final_state.get("selected_agents") or []
+            comp = final_state.get("completeness_report") or {}
+            tests_ran = bool((final_state.get("test_results") or {}).get("checks"))
+            test_passed = bool(final_state.get("test_passed")) if tests_ran else False
+            comp_passed = bool(comp.get("passed", test_passed))
+            err_ctx = (final_state.get("error_context") or "").strip()
 
-            run.status = "stopped" if cancelled else "completed"
+            # Strict, truthful project completion status (never confuse agent finish with working project!)
+            if cancelled:
+                proj_status = "cancelled"
+                run_status = "stopped"
+            elif test_passed and comp_passed:
+                proj_status = "completed"
+                run_status = "completed"
+            elif comp.get("total_files", 0) > 1:
+                proj_status = "partially_completed"
+                run_status = "completed"
+            else:
+                proj_status = "failed"
+                run_status = "failed"
+
+            run.status = run_status
             run.iteration = int(final_state.get("iteration", 0))
             run.debug_retries = int(final_state.get("debug_retries", 0))
             run.tokens_used = int(final_state.get("tokens_used", 0))
@@ -171,11 +190,24 @@ async def execute_autonomous_run(
             run.checkpoint_json = json.dumps(
                 {
                     "selected_agents": selected_agents,
-                    "test_passed": final_state.get("test_passed"),
-                    "error_context": (final_state.get("error_context") or "")[:2000],
+                    "test_passed": test_passed,
+                    "completeness_passed": comp_passed,
+                    "project_status": proj_status,
+                    "error_context": err_ctx[:2000],
                 }
             )
-            run.summary = summary
+            # Append truthful verification status report to final chat message
+            report_lines = [
+                f"**Project Status:** `{proj_status.upper()}`",
+                f"**Verification:** {'PASSED' if (test_passed and comp_passed) else 'NEEDS ATTENTION'}",
+            ]
+            if final_state.get("preview_url"):
+                report_lines.append(f"**Live Preview:** {final_state['preview_url']}")
+            if err_ctx and proj_status != "completed":
+                report_lines.append(f"**Remaining Issues:**\n{err_ctx[:800]}")
+            final_report = f"{summary}\n\n---\n" + "\n".join(report_lines)
+
+            run.summary = final_report
             run.finished_at = datetime.now(timezone.utc)
 
             if final_state.get("plan"):
@@ -185,13 +217,13 @@ async def execute_autonomous_run(
             if final_state.get("preview_url"):
                 project.preview_url = final_state["preview_url"]
                 project.preview_port = final_state.get("preview_port")
-            project.status = "idle" if cancelled else ("ready" if final_state.get("test_passed", True) else "error")
+            project.status = proj_status
             await db.commit()
 
-            await memory_service.upsert_memory(db, project_id, "modification", f"run_{run_id[:8]}", summary[:800])
+            await memory_service.upsert_memory(db, project_id, "modification", f"run_{run_id[:8]}", final_report[:800])
             await memory_service.record_audit(
                 db,
-                action="agent_run_completed" if not cancelled else "agent_run_stopped",
+                action=f"agent_run_{proj_status}",
                 user_id=user_id,
                 project_id=project_id,
                 details=f"mode={mode} agents={selected_agents} tokens={run.tokens_used}",
@@ -200,20 +232,21 @@ async def execute_autonomous_run(
             await doc_store.append(
                 "chat_messages",
                 project_id,
-                {"run_id": run_id, "role": "assistant", "agent": "orchestrator", "content": summary},
+                {"run_id": run_id, "role": "assistant", "agent": "orchestrator", "content": final_report},
             )
             await emit_project_event(
                 project_id,
                 "run_completed",
                 {
-                    "status": run.status,
-                    "summary": summary,
+                    "status": proj_status,
+                    "summary": final_report,
                     "selected_agents": selected_agents,
                     "tokens_used": run.tokens_used,
                     "token_budget": run.token_budget,
-                    "test_passed": final_state.get("test_passed"),
+                    "test_passed": test_passed,
+                    "completeness_passed": comp_passed,
                     "preview_url": final_state.get("preview_url"),
-                    "message": f"Run {run.status} ({run.tokens_used} tokens)",
+                    "message": f"Project {proj_status.replace('_', ' ')} ({run.tokens_used} tokens)",
                 },
                 run_id=run_id,
             )

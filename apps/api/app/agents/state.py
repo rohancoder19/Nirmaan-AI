@@ -20,8 +20,10 @@ class AgentState(TypedDict, total=False):
     project_memory: str
     retrieved_context: list[dict[str, Any]]
 
-    # Shared artifacts produced across all 14 specialized agents
+    # Shared artifacts produced across specialized agents
     existing_files: list[str]
+    project_spec: dict[str, Any]
+    blueprint_match: Optional[dict[str, Any]]
     requirements_spec: str
     plan: str
     architecture_spec: str
@@ -30,8 +32,10 @@ class AgentState(TypedDict, total=False):
     backend_summary: str
     api_integration_summary: str
     frontend_summary: str
+    completeness_report: dict[str, Any]
     test_results: dict[str, Any]
     test_passed: bool
+    api_checks_passed: bool
     error_context: str
     debug_summary: str
     security_report: str
@@ -39,6 +43,7 @@ class AgentState(TypedDict, total=False):
     deployment_summary: str
     preview_url: Optional[str]
     preview_port: Optional[int]
+    final_status: str  # completed|partially_completed|failed|cancelled
 
     # Budgets & control
     iteration: int

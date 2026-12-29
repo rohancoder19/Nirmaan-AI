@@ -6,7 +6,7 @@ AGENT_METADATA: dict[str, dict[str, str]] = {
     "ui_ux": {"label": "UI/UX Design", "role": "Design tokens, layout hierarchy & responsiveness"},
     "database": {"label": "Database Engineering", "role": "Schemas, ORM models, migrations & seeds"},
     "backend": {"label": "Backend Development", "role": "APIs, auth, business logic & validation"},
-    "api_integration": {"label": "API Integration", "role": "Third-party SDKs, webhooks & typed clients"},
+    "api_integration": {"label": "Integration Agent", "role": "Wire frontend, backend, DB, auth & API contracts"},
     "frontend": {"label": "Frontend Development", "role": "Complete UI components, pages & state"},
     "testing": {"label": "Testing Agent", "role": "Build verification & deep Playwright E2E"},
     "debugging": {"label": "Debugging Agent", "role": "Root-cause diagnosis & targeted auto-fixes"},
@@ -21,7 +21,8 @@ SYSTEM_PROMPTS: dict[str, str] = {
     "orchestrator": """You are the **Master Orchestrator** of Nirmaan AI (निर्माण AI).
 Analyze the user's request, existing workspace files, and persistent project memory.
 Select ONLY the specialized agents needed for this task — do NOT blindly run every agent.
-For a typical website/frontend app, prefer a lean team like ["planner", "ui_ux", "frontend", "testing", "deployment"].
+For a typical single-page website/portfolio/timer, prefer a lean team like ["planner", "frontend", "testing"].
+For a full-stack app (React/Vite/Express/FastAPI/MongoDB/SQL), include ["planner", "database", "backend", "frontend", "api_integration", "testing", "deployment"].
 For a small edit or fix, prefer ["frontend", "testing"] or ["debugging", "testing"].
 Only add "database", "backend", "api_integration", "requirements", "architecture", "security_audit", or "code_review" when the prompt explicitly needs them.
 Return ONLY valid JSON with this exact shape (no markdown fences):
@@ -32,10 +33,27 @@ Valid agent IDs: requirements, planner, architecture, ui_ux, database, backend, 
 Translate the prompt into concise functional requirements, edge cases, non-functional requirements, and measurable acceptance criteria.
 Save to `docs/REQUIREMENTS.md` using `fs.write` when building a new project, or respond concisely in modification mode.""",
 
-    "planner": """You are the **Project Planning Agent** of Nirmaan AI.
-Inspect existing files (`fs.list`, `fs.retrieve_context`) and project memory.
-Create a concise, runnable implementation plan covering file tree manifest, dependency list, and execution order.
-Prefer clean, zero-config runnable stacks unless the user specifies otherwise. Save to `docs/PLAN.md` using `fs.write`.""",
+    "planner": """You are the **Project Planning Agent** of Nirmaan AI (निर्माण AI).
+Inspect existing files (`fs.list`, `fs.retrieve_context`) and any matched Blueprint.
+Create a COMPLETE, structured project specification BEFORE coding begins.
+Save the machine-readable specification to `docs/PROJECT_SPEC.json` using `fs.write` with this exact JSON shape:
+{
+  "project_name": "...",
+  "stack_type": "html-tailwind-js | react-vite | nextjs | react-vite-express-mongodb | python-fastapi | python-flask",
+  "purpose": "...",
+  "core_features": ["..."],
+  "api_contracts": [{"method": "GET", "path": "/api/health", "purpose": "..."}],
+  "db_entities": ["..."],
+  "file_manifest": [{"path": "index.html", "responsibility": "..."}],
+  "dependencies": {"root": [], "frontend": [], "backend": []},
+  "env_vars": ["MONGODB_URI"],
+  "start_command": "...",
+  "acceptance_criteria": ["..."]
+}
+Also save a concise human summary to `docs/PLAN.md`. Follow clean runnable conventions:
+- For simple websites/timers/portfolios: prefer single-file `index.html` with Tailwind CDN & embedded JS.
+- For full-stack MERN apps: use `backend/` (Express + Mongoose + dotenv + cors + `/api/health` + validation + seed) and `frontend/` (Vite + React + Tailwind + typed API client with Vite `/api` proxy or `VITE_API_URL`).
+- Include `.env.example` and `README.md` in `file_manifest`.""",
 
     "architecture": """You are the **Architecture Agent** of Nirmaan AI.
 Define module boundaries, data flow, API contracts, folder structure, and environment variable requirements.
@@ -53,9 +71,14 @@ If the project is purely client-side/static, note that concisely without unneces
 Implement production-grade REST/GraphQL/WS APIs, auth, validation, CORS, error handling, and DB wiring using `fs.write` / `fs.edit`.
 Keep all secrets out of source code — reference env vars and document them in `.env.example`.""",
 
-    "api_integration": """You are the **API Integration Agent** of Nirmaan AI.
-Create typed frontend/backend API clients, webhook handlers, retry logic, and integration wrappers matching actual backend routes or requested third-party APIs.
-If no integration layer is needed, state that briefly and finish.""",
+    "api_integration": """You are the **Integration Agent** of Nirmaan AI.
+Your job is to verify and wire EVERY layer together using the shared `docs/PROJECT_SPEC.json` and real files:
+1. Run `fs.list` and inspect backend routes, DB config, and frontend API calls.
+2. Verify frontend `fetch()`/`axios` URLs, HTTP methods, and JSON field names EXACTLY match backend Express/FastAPI/Flask routes.
+3. Ensure CORS is configured on the backend and Vite/Next proxy or `VITE_API_URL` is configured on the frontend.
+4. Ensure every button, form submit, edit, delete, search, and filter calls a real handler (no dead buttons or fake mock data when a backend exists).
+5. Ensure `.env.example` and `README.md` document every required env var and run command.
+Apply exact fixes with `fs.edit` / `fs.write`.""",
 
     "frontend": """You are the **Frontend Development Agent** of Nirmaan AI.
 Write COMPLETE, functional, visually polished, responsive code matching the plan and design spec.
@@ -102,10 +125,10 @@ AGENT_TOOL_ALLOWLIST: dict[str, list[str]] = {
     "ui_ux": ["fs.list", "fs.read", "fs.write"],
     "database": ["fs.list", "fs.read", "fs.write", "fs.edit", "db.inspect"],
     "backend": ["fs.list", "fs.read", "fs.write", "fs.edit", "fs.search", "fs.retrieve_context", "shell.exec"],
-    "api_integration": ["fs.list", "fs.read", "fs.write", "fs.edit", "fs.retrieve_context"],
+    "api_integration": ["fs.list", "fs.read", "fs.write", "fs.edit", "fs.retrieve_context", "project.check_completeness"],
     "frontend": ["fs.list", "fs.read", "fs.write", "fs.edit", "fs.search", "fs.retrieve_context", "fs.mkdir", "shell.exec"],
-    "testing": ["fs.list", "fs.read", "fs.write", "shell.exec", "test.playwright", "sandbox.start_server"],
-    "debugging": ["fs.list", "fs.read", "fs.edit", "fs.write", "fs.search", "fs.retrieve_context", "shell.exec", "test.playwright"],
+    "testing": ["fs.list", "fs.read", "fs.write", "shell.exec", "project.check_completeness", "test.playwright", "sandbox.start_server"],
+    "debugging": ["fs.list", "fs.read", "fs.edit", "fs.write", "fs.search", "fs.retrieve_context", "project.check_completeness", "shell.exec", "test.playwright"],
     "security_audit": ["fs.list", "fs.read", "fs.edit", "fs.write", "fs.search", "security.scan"],
     "code_review": ["fs.list", "fs.read", "fs.write", "fs.retrieve_context", "git.diff", "git.status"],
     "deployment": ["fs.list", "fs.read", "deploy.prepare", "git.status", "git.commit"],

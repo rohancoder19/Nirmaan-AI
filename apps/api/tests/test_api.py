@@ -13,6 +13,34 @@ from app.core.config import Settings  # noqa: E402
 from app.core.database import init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.sandbox.base import requires_human_approval, validate_command  # noqa: E402
+from app.services import blueprints, completeness_checker  # noqa: E402
+
+
+def test_blueprints_and_completeness_checker(tmp_path: Path):
+    # 1. Blueprint matching for common mini-projects
+    bp = blueprints.match_blueprint("Build a complete Student Management System using React, Vite, Express and MongoDB")
+    assert bp is not None and bp["id"] == "student_management"
+    assert bp["recommended_stack"] == "react-vite-express-mongodb"
+    assert len(blueprints.list_blueprints()) >= 14
+
+    # 2. Completeness checker catches missing manifest file, broken import, stub, empty file & API mismatch
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "backend").mkdir(parents=True)
+    (tmp_path / "src" / "main.jsx").write_text("import App from './App.jsx';\nconsole.log(App);\n", encoding="utf-8")
+    (tmp_path / "src" / "empty.js").write_text("   \n", encoding="utf-8")
+    (tmp_path / "src" / "api.js").write_text("export const load = () => fetch('/api/students');\nexport const bad = () => fetch('/api/ghosts');\n", encoding="utf-8")
+    (tmp_path / "backend" / "server.js").write_text("app.get('/api/students', (req,res)=>res.json([]));\n", encoding="utf-8")
+    (tmp_path / "index.html").write_text("<!doctype html><html><head><script src='https://cdn.tailwindcss.com'></script></head><body><!-- Navigation will be here --><h1>[Your Name]</h1></body></html>", encoding="utf-8")
+
+    spec = {"file_manifest": [{"path": "src/App.jsx", "responsibility": "Main app"}, {"path": "README.md", "responsibility": "Docs"}]}
+    report = completeness_checker.check_project_completeness(tmp_path, spec)
+    assert report["passed"] is False
+    assert "src/App.jsx" in report["manifest_missing"]
+    assert any("App.jsx" in b for b in report["broken_imports"])
+    assert "src/empty.js" in report["empty_files"]
+    assert any("placeholder" in s.lower() for s in report["stubs_found"])
+    assert "/api/ghosts" in report["api_mismatches"]
+    assert "/api/students" not in report["api_mismatches"]
 
 
 def test_orchestrator_dynamic_selection():

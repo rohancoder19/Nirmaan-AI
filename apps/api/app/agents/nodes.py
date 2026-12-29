@@ -13,7 +13,7 @@ from app.core.redis_client import event_broker
 from app.llm.provider import call_llm
 from app.mcp.registry import ToolContext
 from app.sandbox.factory import get_sandbox_provider
-from app.services import file_service, memory_service, test_service
+from app.services import blueprints, file_service, memory_service, test_service
 
 VALID_NON_ORCH = [k for k in AGENT_METADATA.keys() if k != "orchestrator"]
 
@@ -185,6 +185,7 @@ async def orchestrator_node(state: AgentState) -> dict[str, Any]:
         persist=True,
     )
 
+    blueprint = blueprints.match_blueprint(state["user_prompt"])
     update = await _end_agent(state, "orchestrator", f"Selected agents: {', '.join(selected)}", [], tokens_spent)
     return {
         **update,
@@ -193,6 +194,7 @@ async def orchestrator_node(state: AgentState) -> dict[str, Any]:
         "existing_files": existing,
         "project_memory": mem_ctx,
         "retrieved_context": retrieved,
+        "blueprint_match": blueprint,
     }
 
 
@@ -201,11 +203,22 @@ async def planning_stage_node(state: AgentState) -> dict[str, Any]:
     if state.get("cancelled"):
         return {}
     selected = set(state.get("selected_agents") or [])
+    bp = state.get("blueprint_match")
+    bp_section = (
+        f"\nMatched Blueprint ({bp['title']} — recommended stack: {bp['recommended_stack']}):\n"
+        f"- Core features: {bp.get('core_features', [])}\n"
+        f"- Suggested API contracts: {bp.get('api_contracts', [])}\n"
+        f"- Suggested DB entities: {bp.get('db_entities', [])}\n"
+        "(Customize this blueprint to match the user's exact request; do NOT copy blindly.)\n"
+        if bp
+        else ""
+    )
     base_ctx = (
         f"Project: {state.get('project_name')}\n"
         f"Mode: {state.get('mode')}\n"
         f"Project Memory:\n{(state.get('project_memory') or '')[:1500]}\n"
         f"Relevant existing files: {[r['path'] for r in (state.get('retrieved_context') or [])]}\n"
+        f"{bp_section}"
         f"User request:\n{state['user_prompt']}\n"
     )
     out: dict[str, Any] = {}
@@ -248,11 +261,23 @@ async def planning_stage_node(state: AgentState) -> dict[str, Any]:
             elif agent == "ui_ux":
                 out["design_spec"] = summary
 
+    # Load structured PROJECT_SPEC.json written by Planner (if present)
+    spec_file = Path(state["workspace_path"]) / "docs" / "PROJECT_SPEC.json"
+    if spec_file.exists():
+        try:
+            loaded_spec = json.loads(spec_file.read_text(encoding="utf-8"))
+            if isinstance(loaded_spec, dict):
+                out["project_spec"] = loaded_spec
+        except Exception:
+            pass
+
     # Persist key decisions to long-term ProjectMemory
     async with AsyncSessionLocal() as db:
         await memory_service.upsert_memory(db, state["project_id"], "requirement", "latest_prompt", state["user_prompt"][:1000])
         if out.get("plan"):
             await memory_service.upsert_memory(db, state["project_id"], "architecture", "latest_plan", out["plan"][:2000])
+        if out.get("project_spec"):
+            await memory_service.upsert_memory(db, state["project_id"], "stack", "project_spec", json.dumps(out["project_spec"])[:3000])
 
     out.update({"agent_history": history, "tokens_used": tok_total, "iteration": iters})
     return out
@@ -344,6 +369,7 @@ async def testing_node(state: AgentState) -> dict[str, Any]:
         workspace,
         preview_url=preview_url,
         sandbox_provider=state.get("sandbox_provider", "local"),
+        project_spec=state.get("project_spec"),
     )
     passed = bool(results.get("passed"))
     error_context = results.get("error_summary") or ""
@@ -359,6 +385,8 @@ async def testing_node(state: AgentState) -> dict[str, Any]:
     return {
         **update,
         "test_results": results,
+        "completeness_report": results.get("completeness") or {},
+        "api_checks_passed": bool(results.get("api_checks_passed", True)),
         "test_passed": passed,
         "error_context": error_context,
         "preview_url": preview_url,
